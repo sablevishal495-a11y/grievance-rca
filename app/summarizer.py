@@ -39,7 +39,7 @@ SYSTEM_INSTRUCTION = (
 
 # Stable Gemini models tried in order when a model is retired (404) or overloaded (429/5xx).
 FALLBACK_MODELS = ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
-RETRYABLE_CODES = frozenset({404, 429, 500, 503})
+RETRYABLE_CODES = frozenset({404, 429, 500, 502, 503, 504})
 GEMINI_TIMEOUT_MS = 15_000
 
 SUMMARY_FIELDS = frozenset(

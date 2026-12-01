@@ -41,7 +41,13 @@ PAYLOAD = {
     "recommended_action": "a",
     "caveats": "c",
 }
-STATUS = {400: "INVALID_ARGUMENT", 404: "NOT_FOUND", 429: "RESOURCE_EXHAUSTED", 503: "UNAVAILABLE"}
+STATUS = {
+    400: "INVALID_ARGUMENT",
+    404: "NOT_FOUND",
+    429: "RESOURCE_EXHAUSTED",
+    503: "UNAVAILABLE",
+    504: "DEADLINE_EXCEEDED",
+}
 
 
 def api_error(code: int) -> errors.APIError:
@@ -130,7 +136,8 @@ def test_non_retryable_error_stops_and_is_not_cached():
 
 
 @pytest.mark.parametrize(
-    "failure", [api_error(404), api_error(429), api_error(503), httpx2.ReadTimeout("slow")]
+    "failure",
+    [api_error(404), api_error(429), api_error(503), api_error(504), httpx2.ReadTimeout("slow")],
 )
 def test_retryable_failure_moves_to_next_model(failure):
     """Retryable failure moves to next model."""
