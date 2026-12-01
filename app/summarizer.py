@@ -17,6 +17,10 @@ import threading
 from collections import OrderedDict
 from typing import Any
 
+import httpx2  # google-genai's own HTTP transport (installed with the SDK)
+from google import genai
+from google.genai import errors, types
+
 from .config import Settings
 from .redaction import redact
 
@@ -29,8 +33,8 @@ SYSTEM_INSTRUCTION = (
     "2) Never name, identify, blame or recommend action against any complainant or officer. "
     "3) Recommend preventive, service-level interventions only. "
     "4) State uncertainty plainly. "
-    "Respond with JSON: {\"summary_en\": str, \"summary_hi\": str, \"evidence\": [str], "
-    "\"recommended_action\": str, \"caveats\": str}."
+    'Respond with JSON: {"summary_en": str, "summary_hi": str, "evidence": [str], '
+    '"recommended_action": str, "caveats": str}.'
 )
 
 # Stable Gemini models tried in order when a model is retired (404) or overloaded (429/5xx).
@@ -38,11 +42,24 @@ FALLBACK_MODELS = ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lit
 RETRYABLE_CODES = frozenset({404, 429, 500, 503})
 GEMINI_TIMEOUT_MS = 15_000
 
-SUMMARY_FIELDS = frozenset({"summary_en", "summary_hi", "evidence", "recommended_action", "caveats"})
+SUMMARY_FIELDS = frozenset(
+    {"summary_en", "summary_hi", "evidence", "recommended_action", "caveats"}
+)
 SUMMARY_FACTS = (
-    "district", "block", "category_label_en", "root_cause_label_en", "count", "unique_complainants",
-    "repeat_count", "repeated_after_closure", "sla_days", "median_resolution_days", "rates", "score",
-    "recommended_intervention_en", "weekly",
+    "district",
+    "block",
+    "category_label_en",
+    "root_cause_label_en",
+    "count",
+    "unique_complainants",
+    "repeat_count",
+    "repeated_after_closure",
+    "sla_days",
+    "median_resolution_days",
+    "rates",
+    "score",
+    "recommended_intervention_en",
+    "weekly",
 )
 
 
@@ -65,13 +82,13 @@ def template_summary(cluster: dict[str, Any]) -> dict[str, Any]:
     rates = cluster["rates"]
     top = [d for d in cluster["drivers"] if float(d["contribution"]) > 0][:3]
     evidence = [
-        f"{cluster['count']} complaints from {cluster['unique_complainants']} distinct complainants "
-        f"between {cluster['first_seen']} and {cluster['last_seen']}.",
+        f"{cluster['count']} complaints from {cluster['unique_complainants']} distinct "
+        f"complainants between {cluster['first_seen']} and {cluster['last_seen']}.",
         f"{_pct(rates['repeat_rate'])} are repeats of an earlier complaint within 30 days.",
         f"{cluster['repeated_after_closure']} closed complaints were followed by a repeat "
         f"(possible closure without a lasting fix).",
-        f"{_pct(rates['sla_breach_rate'])} exceeded the {cluster['sla_days']}-day service standard; "
-        f"{_pct(rates['reopen_rate'])} of closures were reopened.",
+        f"{_pct(rates['sla_breach_rate'])} exceeded the {cluster['sla_days']}-day service "
+        f"standard; {_pct(rates['reopen_rate'])} of closures were reopened.",
     ]
     drivers = ", ".join(f"{d['factor'].replace('_', ' ')} (+{d['contribution']})" for d in top)
     return {
@@ -81,24 +98,28 @@ def template_summary(cluster: dict[str, Any]) -> dict[str, Any]:
             f"{cluster['score']}/100, driven mainly by {drivers}."
         ),
         "summary_hi": (
-            f"{cluster['district']} जिले के {cluster['block']} में '{cluster['root_cause_label_hi']}' "
-            f"({cluster['category_label_hi']}) की समस्या बार-बार आ रही है। प्राथमिकता अंक "
+            f"{cluster['district']} जिले के {cluster['block']} में "
+            f"'{cluster['root_cause_label_hi']}' ({cluster['category_label_hi']}) की समस्या "
+            "बार-बार आ रही है। प्राथमिकता अंक "
             f"{cluster['score']}/100 है; {cluster['count']} शिकायतों में से "
             f"{cluster['repeat_count']} दोहराई गई शिकायतें हैं।"
         ),
         "evidence": evidence,
         "recommended_action": cluster["recommended_intervention_en"],
         "recommended_action_hi": cluster["recommended_intervention_hi"],
-        "caveats": "Rule-based summary; root cause is a hypothesis for officer review, not a finding.",
+        "caveats": (
+            "Rule-based summary; root cause is a hypothesis for officer review, not a finding."
+        ),
     }
 
 
 class Summarizer:
     """Gemini-backed summariser with an LRU cache and safe fallback."""
 
-    def __init__(self, settings: Settings, cache_size: int = 128) -> None:
+    def __init__(self, settings: Settings, cache_size: int = 128, client: Any = None) -> None:
+        """``client`` lets callers inject a Gemini client (or a test double)."""
         self._settings = settings
-        self._client: Any = None
+        self._client: Any = client
         self._cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._cache_size = cache_size
         self._lock = threading.Lock()
@@ -106,32 +127,38 @@ class Summarizer:
 
     @property
     def model_name(self) -> str:
+        """Model that will answer next: the last working Gemini model, or the template."""
         if not self._settings.gemini_enabled:
             return "template-v1"
         return self._active_model or self._settings.gemini_model
 
-    def _get_client(self) -> Any:
+    @property
+    def client(self) -> Any:
+        """The Gemini client, created on first use (AI Studio key or Vertex AI)."""
         if self._client is None:
-            from google import genai  # optional dependency, imported lazily
-            from google.genai import types
-
             # Bound each call so fallbacks fit inside the serverless time limit.
             http_options = types.HttpOptions(timeout=GEMINI_TIMEOUT_MS)
             if self._settings.use_vertex_ai:
-                self._client = genai.Client(vertexai=True, project=self._settings.gcp_project,
-                                            location=self._settings.gcp_location, http_options=http_options)
+                self._client = genai.Client(
+                    vertexai=True,
+                    project=self._settings.gcp_project,
+                    location=self._settings.gcp_location,
+                    http_options=http_options,
+                )
             else:
-                self._client = genai.Client(api_key=self._settings.gemini_api_key, http_options=http_options)
+                self._client = genai.Client(
+                    api_key=self._settings.gemini_api_key, http_options=http_options
+                )
         return self._client
 
     def _call_gemini(self, cluster: dict[str, Any], samples: list[str]) -> dict[str, Any]:
         """Ask Gemini for a summary; raises GeminiUnavailableError on any failure."""
-        from google.genai import types
-
         facts = {k: cluster[k] for k in SUMMARY_FACTS}
         prompt = (
-            "Cluster statistics (JSON):\n" + json.dumps(facts, ensure_ascii=False) +
-            "\n\nRedacted sample complaints:\n" + "\n".join(f"- {s}" for s in samples[:5])
+            "Cluster statistics (JSON):\n"
+            + json.dumps(facts, ensure_ascii=False)
+            + "\n\nRedacted sample complaints:\n"
+            + "\n".join(f"- {s}" for s in samples[:5])
         )
         config = types.GenerateContentConfig(
             system_instruction=SYSTEM_INSTRUCTION,
@@ -145,20 +172,21 @@ class Summarizer:
 
     def _generate(self, prompt: str, config: Any) -> str:
         """Try each candidate model; skip retired (404), rate-limited or overloaded ones."""
-        import httpx2  # google-genai's own HTTP transport (a dependency of the SDK)
-        from google.genai import errors
-
         last_error: Exception | None = None
         for model in self._candidate_models():
             try:
-                response = self._get_client().models.generate_content(model=model, contents=prompt, config=config)
+                response = self.client.models.generate_content(
+                    model=model, contents=prompt, config=config
+                )
             except errors.APIError as exc:
                 if exc.code not in RETRYABLE_CODES:  # bad key / bad request: no point retrying
                     raise GeminiUnavailableError(_describe_error(exc)) from exc
                 logger.warning("Gemini model %s returned %s; trying fallback", model, exc.code)
                 last_error = exc
             except httpx2.HTTPError as exc:  # timeout or network failure: try the next model
-                logger.warning("Gemini model %s unreachable (%s); trying fallback", model, type(exc).__name__)
+                logger.warning(
+                    "Gemini model %s unreachable (%s); trying fallback", model, type(exc).__name__
+                )
                 last_error = exc
             except (ValueError, RuntimeError) as exc:
                 # The SDK raises these for unreadable responses (UnknownApiResponseError is a
@@ -177,13 +205,19 @@ class Summarizer:
         ordered = [self._active_model, self._settings.gemini_model, *FALLBACK_MODELS]
         return list(dict.fromkeys(m for m in ordered if m))
 
-    def summarize(self, cluster: dict[str, Any], samples: list[str], cache_key: str) -> dict[str, Any]:
+    def summarize(
+        self, cluster: dict[str, Any], samples: list[str], cache_key: str
+    ) -> dict[str, Any]:
         """Return a summary dict with ``source`` = "gemini" or "template"."""
         cached = self._cache_get(cache_key)
         if cached is not None:
             return cached
 
-        result: dict[str, Any] = {**template_summary(cluster), "source": "template", "model": "template-v1"}
+        result: dict[str, Any] = {
+            **template_summary(cluster),
+            "source": "template",
+            "model": "template-v1",
+        }
         if self._settings.gemini_enabled:
             try:
                 generated = self._call_gemini(cluster, samples)
@@ -191,7 +225,9 @@ class Summarizer:
                 logger.warning("Gemini summary unavailable (%s); using template fallback", exc)
                 result["fallback_reason"] = str(exc)
             else:
-                result.update({k: _sanitize(v) for k, v in generated.items() if k in SUMMARY_FIELDS})
+                result.update(
+                    {k: _sanitize(v) for k, v in generated.items() if k in SUMMARY_FIELDS}
+                )
                 result.update(source="gemini", model=self.model_name)
         result["disclaimer"] = DISCLAIMER
 

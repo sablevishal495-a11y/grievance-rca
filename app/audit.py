@@ -13,6 +13,7 @@ import json
 import logging
 import threading
 from collections import deque
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -26,25 +27,38 @@ def _digest(payload: Any) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+@dataclass(frozen=True)
+class AuditEvent:
+    """What happened, to which subject, by whom (a role or "system", never a person)."""
+
+    event: str
+    subject: str
+    actor: str
+    source: str
+    input_payload: Any = None
+    output_payload: Any = None
+
+
 class AuditLog:
+    """Bounded, thread-safe, hash-chained log of audit entries."""
+
     def __init__(self, max_entries: int = 5000) -> None:
         self._entries: deque[dict[str, Any]] = deque(maxlen=max_entries)
         self._lock = threading.Lock()
         self._last_hash = GENESIS
 
-    def record(self, event: str, *, subject: str, actor: str, source: str,
-               input_payload: Any = None, output_payload: Any = None) -> dict[str, Any]:
-        """Append an entry; ``actor`` is a role or 'system', never a person."""
+    def record(self, item: AuditEvent) -> dict[str, Any]:
+        """Append an entry chained to the previous one; payloads are stored as hashes only."""
         with self._lock:
             entry: dict[str, Any] = {
                 "seq": (self._entries[-1]["seq"] + 1) if self._entries else 1,
                 "ts": datetime.now(UTC).isoformat(timespec="seconds"),
-                "event": event,
-                "subject": subject,
-                "actor": actor,
-                "source": source,
-                "input_hash": _digest(input_payload),
-                "output_hash": _digest(output_payload),
+                "event": item.event,
+                "subject": item.subject,
+                "actor": item.actor,
+                "source": item.source,
+                "input_hash": _digest(item.input_payload),
+                "output_hash": _digest(item.output_payload),
                 "prev_hash": self._last_hash,
             }
             entry["hash"] = _digest({k: v for k, v in entry.items() if k != "hash"})
@@ -54,8 +68,9 @@ class AuditLog:
         return entry
 
     def entries(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Most recent entries first."""
         with self._lock:
-            return list(self._entries)[-limit:][::-1]
+            return [dict(e) for e in list(self._entries)[-limit:][::-1]]
 
     def verify(self) -> bool:
         """Recompute the hash chain over all retained entries."""

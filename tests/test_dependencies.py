@@ -31,7 +31,11 @@ def _imports() -> set[str]:
 
 def _declared() -> set[str]:
     lines = (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
-    return {line.split("==")[0].strip().lower() for line in lines if line.strip() and not line.startswith("#")}
+    return {
+        line.split("==")[0].strip().lower()
+        for line in lines
+        if line.strip() and not line.startswith("#")
+    }
 
 
 def _closure(names: set[str]) -> set[str]:
@@ -47,12 +51,23 @@ def _closure(names: set[str]) -> set[str]:
             reqs = requires(name) or []
         except PackageNotFoundError:
             continue
-        stack.extend(r.split(";")[0].split("[")[0].split("<")[0].split(">")[0].split("=")[0].split("~")[0]
-                     .split("!")[0].strip() for r in reqs if "extra ==" not in r)
+        stack.extend(
+            r.split(";")[0]
+            .split("[")[0]
+            .split("<")[0]
+            .split(">")[0]
+            .split("=")[0]
+            .split("~")[0]
+            .split("!")[0]
+            .strip()
+            for r in reqs
+            if "extra ==" not in r
+        )
     return seen
 
 
 def test_runtime_imports_are_declared_dependencies():
+    """Runtime imports are declared dependencies."""
     available = _closure(_declared())
     dist_map = packages_distributions()
     missing = []
@@ -70,4 +85,5 @@ def test_runtime_imports_are_declared_dependencies():
 
 @pytest.mark.parametrize("module", ["httpx"])
 def test_dev_only_modules_are_not_imported_by_the_app(module):
+    """Dev only modules are not imported by the app."""
     assert module not in {m.split(".")[0] for m in _imports()}

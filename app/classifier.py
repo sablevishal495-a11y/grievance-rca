@@ -18,6 +18,8 @@ from .textproc import normalize
 
 @dataclass(frozen=True)
 class Classification:
+    """Predicted category and root cause, with the matched terms that explain them."""
+
     category: str
     root_cause: str
     confidence: float
@@ -48,7 +50,9 @@ def _classify_normalized(norm: str) -> Classification:
     scored: list[tuple[float, str, tuple[str, ...]]] = []
     for category in CATEGORIES:
         cat_hits = matched_terms(norm, category.terms)
-        rc_hits = max((len(matched_terms(norm, rc.terms)) for rc in category.root_causes), default=0)
+        rc_hits = max(
+            (len(matched_terms(norm, rc.terms)) for rc in category.root_causes), default=0
+        )
         score = len(cat_hits) + 0.5 * rc_hits
         if score > 0:
             scored.append((score, category.code, tuple(cat_hits)))
@@ -65,36 +69,49 @@ def _classify_normalized(norm: str) -> Classification:
     return Classification(top_code, rc_code, round(top_score / total, 3), top_terms, rc_terms)
 
 
-def evaluate(pairs: Iterable[tuple[str, str]]) -> dict[str, Any]:
-    """Per-class and macro-averaged precision/recall/F1 for (truth, predicted)."""
-    tp: Counter[str] = Counter()
-    fp: Counter[str] = Counter()
-    fn: Counter[str] = Counter()
-    support: Counter[str] = Counter()
-    total = correct = 0
-    for truth, pred in pairs:
-        total += 1
-        support[truth] += 1
-        if truth == pred:
-            tp[truth] += 1
-            correct += 1
-        else:
-            fp[pred] += 1
-            fn[truth] += 1
+@dataclass
+class _Confusion:
+    """Per-class true/false positive and false negative counts."""
 
-    per_class: list[dict[str, Any]] = []
-    f1_scores: list[float] = []
-    for code in sorted(support):
-        p_den, r_den = tp[code] + fp[code], tp[code] + fn[code]
-        precision = tp[code] / p_den if p_den else 0.0
-        recall = tp[code] / r_den if r_den else 0.0
-        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
-        f1_scores.append(round(f1, 3))
-        per_class.append(
-            {"category": code, "precision": round(precision, 3), "recall": round(recall, 3),
-             "f1": round(f1, 3), "support": support[code]}
-        )
-    macro_f1 = sum(f1_scores) / len(f1_scores) if f1_scores else 0.0
+    tp: Counter[str]
+    fp: Counter[str]
+    fn: Counter[str]
+    support: Counter[str]
+
+
+def _confusion(pairs: Iterable[tuple[str, str]]) -> _Confusion:
+    counts = _Confusion(Counter(), Counter(), Counter(), Counter())
+    for truth, pred in pairs:
+        counts.support[truth] += 1
+        if truth == pred:
+            counts.tp[truth] += 1
+        else:
+            counts.fp[pred] += 1
+            counts.fn[truth] += 1
+    return counts
+
+
+def _class_report(code: str, counts: _Confusion) -> dict[str, Any]:
+    tp, fp, fn = counts.tp[code], counts.fp[code], counts.fn[code]
+    precision = tp / (tp + fp) if tp + fp else 0.0
+    recall = tp / (tp + fn) if tp + fn else 0.0
+    f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+    return {
+        "category": code,
+        "precision": round(precision, 3),
+        "recall": round(recall, 3),
+        "f1": round(f1, 3),
+        "support": counts.support[code],
+    }
+
+
+def evaluate(pairs: Iterable[tuple[str, str]]) -> dict[str, Any]:
+    """Per-class and macro-averaged precision/recall/F1 for (truth, predicted) pairs."""
+    counts = _confusion(pairs)
+    per_class = [_class_report(code, counts) for code in sorted(counts.support)]
+    total = sum(counts.support.values())
+    correct = sum(counts.tp.values())
+    macro_f1 = sum(c["f1"] for c in per_class) / len(per_class) if per_class else 0.0
     return {
         "samples": total,
         "accuracy": round(correct / total, 3) if total else 0.0,

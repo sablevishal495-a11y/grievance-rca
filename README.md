@@ -117,6 +117,7 @@ pytest --cov=app                               # 78 tests (API, analytics, secur
 node --test "tests/js/*.test.mjs"             # 20 frontend unit tests (Node 24, no dependencies)
 ruff check app tests
 mypy app --strict --ignore-missing-imports     # 0 errors
+pylint app tests                               # 10.00/10
 bandit -r app -q                               # 0 issues
 pip-audit -r requirements.txt                  # 0 known vulnerabilities
 ```

@@ -17,6 +17,8 @@ from typing import Any
 
 @dataclass(frozen=True)
 class RootCause:
+    """A hypothesised service-delivery cause and its preventive intervention (bilingual)."""
+
     code: str
     label_en: str
     label_hi: str
@@ -26,7 +28,9 @@ class RootCause:
 
 
 @dataclass(frozen=True)
-class Category:
+class Category:  # pylint: disable=too-many-instance-attributes  # mirrors taxonomy.json
+    """A service category: department, owner role, service standard and root causes."""
+
     code: str
     label_en: str
     label_hi: str

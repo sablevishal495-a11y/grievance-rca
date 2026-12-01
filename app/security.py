@@ -53,7 +53,7 @@ def client_key(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-class RateLimiter:
+class RateLimiter:  # pylint: disable=too-few-public-methods  # single-purpose limiter
     """Sliding-window limiter keyed by client address."""
 
     def __init__(self, limit: int, window_seconds: float = 60.0) -> None:
@@ -63,6 +63,7 @@ class RateLimiter:
         self._lock = threading.Lock()
 
     def allow(self, key: str, now: float | None = None) -> bool:
+        """Record a hit for ``key``; False when it is over the limit for the window."""
         now = time.monotonic() if now is None else now
         with self._lock:
             hits = self._hits[key]
@@ -77,7 +78,9 @@ class RateLimiter:
             return True
 
 
-class SecurityMiddleware(BaseHTTPMiddleware):
+class SecurityMiddleware(BaseHTTPMiddleware):  # pylint: disable=too-few-public-methods
+    """Adds security headers, caps request bodies and rate-limits writes."""
+
     def __init__(self, app: ASGIApp, *, max_body_bytes: int, rate_limit_per_minute: int) -> None:
         super().__init__(app)
         self.max_body_bytes = max_body_bytes
@@ -87,7 +90,9 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         if request.method in MUTATING_METHODS:
             length = request.headers.get("content-length")
             if length is not None and (not length.isdigit() or int(length) > self.max_body_bytes):
-                return self._secure(JSONResponse({"detail": "Request body too large"}, status_code=413))
+                return self._secure(
+                    JSONResponse({"detail": "Request body too large"}, status_code=413)
+                )
             if not self.limiter.allow(client_key(request)):
                 limited = JSONResponse({"detail": "Too many requests"}, status_code=429)
                 limited.headers["Retry-After"] = "60"

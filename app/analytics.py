@@ -61,7 +61,9 @@ def cluster_id(key: ClusterKey) -> str:
 
 
 @dataclass
-class Cluster:
+class Cluster:  # pylint: disable=too-many-instance-attributes  # flat API record
+    """A root-cause cluster: one (district, block, category, root cause), its signals and score."""
+
     id: str
     district: str
     block: str
@@ -88,13 +90,16 @@ class Cluster:
 
     @property
     def key(self) -> ClusterKey:
+        """The (district, block, category, root cause) tuple identifying this cluster."""
         return (self.district, self.block, self.category, self.root_cause)
 
     @property
     def department(self) -> str:
+        """Department responsible for the cluster's category."""
         return CATEGORY_BY_CODE[self.category].department
 
     def to_dict(self) -> dict[str, object]:
+        """JSON-ready view with bilingual labels, rates, drivers and the recommended action."""
         category = CATEGORY_BY_CODE[self.category]
         rc = root_cause(self.category, self.root_cause)
         return {
@@ -132,6 +137,8 @@ class Cluster:
 
 @dataclass
 class Analysis:
+    """Result of one analytics run over the full record set."""
+
     as_of: date
     weeks: list[date]
     clusters: dict[str, Cluster]
@@ -193,8 +200,12 @@ def _score(cluster: Cluster, volume_reference: int) -> None:
         "volume": round(min(1.0, cluster.count / volume_reference), 3),
     }
     drivers: list[Driver] = [
-        Driver(factor=name, value=rates[name], weight=weight,
-               contribution=round(100 * weight * rates[name], 1))
+        Driver(
+            factor=name,
+            value=rates[name],
+            weight=weight,
+            contribution=round(100 * weight * rates[name], 1),
+        )
         for name, weight in SCORE_WEIGHTS.items()
     ]
     drivers.sort(key=lambda d: -d["contribution"])
@@ -253,8 +264,9 @@ def _median_resolution(items: list[Grievance]) -> float | None:
     return statistics.median(days) if days else None
 
 
-def _make_cluster(key: ClusterKey, items: list[Grievance], week_index: dict[date, int],
-                  as_of: date) -> Cluster:
+def _make_cluster(
+    key: ClusterKey, items: list[Grievance], week_index: dict[date, int], as_of: date
+) -> Cluster:
     """Aggregate one group of grievances into a cluster (signals only, no score)."""
     newest_first = sorted(items, key=lambda r: r.created_at, reverse=True)
     return Cluster(
@@ -314,8 +326,15 @@ def detect_spikes(
         std = max(1.0, statistics.pstdev(history))
         z = (series[i] - mean) / std
         if series[i] >= min_count and z >= z_threshold:
-            flagged.append({"week": i, "count": series[i], "baseline_mean": round(mean, 2),
-                            "baseline_std": round(std, 2), "z_score": round(z, 2)})
+            flagged.append(
+                {
+                    "week": i,
+                    "count": series[i],
+                    "baseline_mean": round(mean, 2),
+                    "baseline_std": round(std, 2),
+                    "z_score": round(z, 2),
+                }
+            )
     return flagged
 
 
@@ -348,11 +367,26 @@ def _active_episode(flags: dict[int, Spike], last_week: int) -> tuple[int, int] 
     return start, latest
 
 
-def _alert(key: ClusterKey, latest: Spike, first: Spike, week: date, episode_start: date,
-           detected_on: date, first_complaint: date) -> dict[str, object]:
+@dataclass(frozen=True)
+class Episode:
+    """A spike still active in the last two weeks, for one cluster key."""
+
+    key: ClusterKey
+    latest: Spike  # most recent flagged week
+    first: Spike  # first flagged week of the episode
+    week: date  # start of the most recent flagged week
+    episode_start: date
+    detected_on: date
+    first_complaint: date
+
+
+def _alert(ep: Episode) -> dict[str, object]:
+    """Bilingual, explainable alert payload for one episode."""
+    key = ep.key
     category = CATEGORY_BY_CODE[key[2]]
     rc = root_cause(key[2], key[3])
-    count, baseline, z = latest["count"], first["baseline_mean"], latest["z_score"]
+    count, baseline, z = ep.latest["count"], ep.first["baseline_mean"], ep.latest["z_score"]
+    week = ep.week
     return {
         "cluster_id": cluster_id(key),
         "district": key[0],
@@ -368,13 +402,13 @@ def _alert(key: ClusterKey, latest: Spike, first: Spike, week: date, episode_sta
         "count": count,
         "baseline_mean": baseline,
         "z_score": z,
-        "episode_start": episode_start.isoformat(),
-        "detected_on": detected_on.isoformat(),
-        "days_to_detect": (detected_on - first_complaint).days,
+        "episode_start": ep.episode_start.isoformat(),
+        "detected_on": ep.detected_on.isoformat(),
+        "days_to_detect": (ep.detected_on - ep.first_complaint).days,
         "explanation_en": f"{count} complaints in the week of {week.isoformat()} "
-                          f"vs a usual {baseline} per week (z = {z}).",
+        f"vs a usual {baseline} per week (z = {z}).",
         "explanation_hi": f"{week.isoformat()} वाले सप्ताह में {count} शिकायतें, "
-                          f"जबकि सामान्य औसत {baseline} प्रति सप्ताह है (z = {z})।",
+        f"जबकि सामान्य औसत {baseline} प्रति सप्ताह है (z = {z})।",
     }
 
 
@@ -390,9 +424,19 @@ def build_alerts(
         if episode is None:
             continue
         start, latest = episode
-        detected_on = min(weeks[start] + timedelta(days=6), as_of)
-        alerts.append(_alert(key, flags[latest], flags[start], weeks[latest], weeks[start],
-                             detected_on, first_in_week[(key, start)]))
+        alerts.append(
+            _alert(
+                Episode(
+                    key=key,
+                    latest=flags[latest],
+                    first=flags[start],
+                    week=weeks[latest],
+                    episode_start=weeks[start],
+                    detected_on=min(weeks[start] + timedelta(days=6), as_of),
+                    first_complaint=first_in_week[(key, start)],
+                )
+            )
+        )
     alerts.sort(key=lambda a: -float(str(a["z_score"])))
     return alerts
 

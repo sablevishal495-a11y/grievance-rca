@@ -19,13 +19,20 @@ def _repeat_share(items: list[Grievance]) -> float | None:
     return round(sum(g.is_repeat for g in items) / len(items), 3) if items else None
 
 
-def intervention_impact(records: Iterable[Grievance], intervention: dict[str, Any], as_of: date) -> dict[str, Any]:
+def intervention_impact(
+    records: Iterable[Grievance], intervention: dict[str, Any], as_of: date
+) -> dict[str, Any]:
     """Weekly complaint volume and repeat rate, 4 weeks before vs after the start date.
 
     Only grievances in the intervention's cluster (district, block, category,
     root cause) are counted. The "after" window is truncated at ``as_of``.
     """
-    key = (intervention["district"], intervention["block"], intervention["category"], intervention["root_cause"])
+    key = (
+        intervention["district"],
+        intervention["block"],
+        intervention["category"],
+        intervention["root_cause"],
+    )
     start = date.fromisoformat(intervention["start_date"])
     cluster = [g for g in records if (g.district, g.block, g.category, g.root_cause) == key]
     after_days = max(0, min(WINDOW_DAYS, (as_of - start).days + 1))

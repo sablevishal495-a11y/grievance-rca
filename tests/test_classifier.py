@@ -1,7 +1,13 @@
+"""Bilingual taxonomy classification, evaluation metrics and taxonomy loading."""
+
+import json
+
 import pytest
 
 from app.classifier import classify, evaluate
-from app.taxonomy import CATEGORIES, matched_terms
+from app.sample_data import generate
+from app.taxonomy import CATEGORIES, DATA_FILE, load_taxonomy, matched_terms, term_matcher
+from app.textproc import normalize
 
 
 @pytest.mark.parametrize(
@@ -18,6 +24,7 @@ from app.taxonomy import CATEGORIES, matched_terms
     ],
 )
 def test_classifies_bilingual_complaints(text, category, root):
+    """Classifies bilingual complaints."""
     result = classify(text)
     assert (result.category, result.root_cause) == (category, root)
     assert result.category_terms or result.root_cause_terms  # explainable
@@ -25,22 +32,30 @@ def test_classifies_bilingual_complaints(text, category, root):
 
 
 def test_unknown_text_routes_to_other():
+    """Unknown text routes to other."""
     result = classify("hello, I have a question about something")
-    assert result.category == "other" and result.root_cause == "unclassified" and result.confidence == 0
+    assert (
+        result.category == "other"
+        and result.root_cause == "unclassified"
+        and result.confidence == 0
+    )
 
 
 def test_latin_terms_respect_word_boundaries():
+    """Latin terms respect word boundaries."""
     assert matched_terms("billion dollars", ("bill",)) == []
     assert matched_terms("electricity bill high", ("bill",)) == ["bill"]
 
 
 def test_every_category_has_roles_not_people():
+    """Every category has roles not people."""
     for category in CATEGORIES:
         assert category.owner_role and category.sla_days > 0
         assert category.root_causes, category.code
 
 
 def test_evaluate_computes_macro_f1():
+    """Evaluate computes macro f1."""
     report = evaluate([("a", "a"), ("a", "b"), ("b", "b"), ("b", "b")])
     per = {c["category"]: c for c in report["per_class"]}
     assert per["a"]["precision"] == 1.0 and per["a"]["recall"] == 0.5
@@ -50,26 +65,23 @@ def test_evaluate_computes_macro_f1():
 
 
 def test_evaluate_empty():
+    """Evaluate empty."""
     assert evaluate([])["macro_f1"] == 0.0
 
 
 def test_gate_matches_per_term_results():
     """The combined-regex fast path must return exactly the per-term matches."""
-    from app.sample_data import generate
-    from app.taxonomy import term_matcher
-    from app.textproc import normalize
-
     for raw in generate()[:300]:
         text = normalize(raw.text)
         for category in CATEGORIES:
             for terms in (category.terms, *(rc.terms for rc in category.root_causes)):
-                assert matched_terms(text, terms) == [t for t in terms if term_matcher(t).search(text)]
+                assert matched_terms(text, terms) == [
+                    t for t in terms if term_matcher(t).search(text)
+                ]
 
 
 def test_taxonomy_file_is_validated(tmp_path):
-    import json
-
-    from app.taxonomy import DATA_FILE, load_taxonomy
+    """Taxonomy file is validated."""
 
     data = json.loads(DATA_FILE.read_text(encoding="utf-8"))
     categories, other, unclassified = load_taxonomy()

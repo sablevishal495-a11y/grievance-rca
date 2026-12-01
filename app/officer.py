@@ -10,7 +10,7 @@ import uuid
 from datetime import UTC, date, datetime
 from typing import Any
 
-from .audit import AuditLog
+from .audit import AuditEvent, AuditLog
 from .errors import CapacityError, NotFoundError
 from .redaction import redact
 from .repository import Repository
@@ -45,8 +45,15 @@ class OfficerLog:
         self.repo.add(collection, doc["id"], doc)
 
     # -------------------------------------------------------------- reviews
-    def add_review(self, cluster_id: str, decision: str, corrected_root_cause: str | None,
-                   reviewer_role: str, note: str) -> dict[str, Any]:
+    def add_review(
+        self,
+        cluster_id: str,
+        decision: str,
+        corrected_root_cause: str | None,
+        reviewer_role: str,
+        note: str,
+    ) -> dict[str, Any]:
+        """Store an officer's verdict on a suggested root cause (note is redacted)."""
         review = {
             "id": _new_id(),
             "cluster_id": cluster_id,
@@ -57,17 +64,26 @@ class OfficerLog:
             "created_at": _now(),
         }
         self._add(REVIEWS, review)
-        self.audit.record("review", subject=cluster_id, actor=reviewer_role, source="officer",
-                          output_payload=review)
+        self.audit.record(
+            AuditEvent("review", cluster_id, reviewer_role, "officer", output_payload=review)
+        )
         return review
 
     def reviews(self, cluster_id: str | None = None) -> list[dict[str, Any]]:
+        """All reviews, optionally only those for one cluster."""
         items = self.repo.list(REVIEWS)
         return [r for r in items if cluster_id is None or r["cluster_id"] == cluster_id]
 
     # -------------------------------------------------------- interventions
-    def add_intervention(self, cluster_key: dict[str, str], action: str, owner_role: str,
-                         start_date: date, due_date: date) -> dict[str, Any]:
+    def add_intervention(
+        self,
+        cluster_key: dict[str, str],
+        action: str,
+        owner_role: str,
+        start_date: date,
+        due_date: date,
+    ) -> dict[str, Any]:
+        """Store a planned preventive intervention for a cluster (action is redacted)."""
         doc = {
             "id": _new_id(),
             **cluster_key,
@@ -80,23 +96,46 @@ class OfficerLog:
             "created_at": _now(),
         }
         self._add(INTERVENTIONS, doc)
-        self.audit.record("intervention_created", subject=cluster_key["cluster_id"], actor=owner_role,
-                          source="officer", output_payload=doc)
+        self.audit.record(
+            AuditEvent(
+                "intervention_created",
+                cluster_key["cluster_id"],
+                owner_role,
+                "officer",
+                output_payload=doc,
+            )
+        )
         return doc
 
     def update_intervention(self, intervention_id: str, status: str, note: str) -> dict[str, Any]:
-        current = next((i for i in self.repo.list(INTERVENTIONS) if i["id"] == intervention_id), None)
+        """Advance an intervention's status and append to its history."""
+        current = next(
+            (i for i in self.repo.list(INTERVENTIONS) if i["id"] == intervention_id), None
+        )
         if current is None:
             raise NotFoundError(intervention_id)
-        history = [*current.get("history", []), {"status": status, "at": _now(), "note": redact(note)[0]}]
-        updated = self.repo.update(INTERVENTIONS, intervention_id, {"status": status, "history": history})
+        history = [
+            *current.get("history", []),
+            {"status": status, "at": _now(), "note": redact(note)[0]},
+        ]
+        updated = self.repo.update(
+            INTERVENTIONS, intervention_id, {"status": status, "history": history}
+        )
         if updated is None:
             raise NotFoundError(intervention_id)
-        self.audit.record("intervention_updated", subject=intervention_id, actor=current["owner_role"],
-                          source="officer", output_payload={"status": status})
+        self.audit.record(
+            AuditEvent(
+                "intervention_updated",
+                intervention_id,
+                current["owner_role"],
+                "officer",
+                output_payload={"status": status},
+            )
+        )
         return updated
 
     def interventions(self) -> list[dict[str, Any]]:
+        """All stored interventions, oldest first."""
         return self.repo.list(INTERVENTIONS)
 
     # -------------------------------------------------------------- metrics
@@ -108,7 +147,11 @@ class OfficerLog:
         active = [i for i in interventions if i["status"] != "dropped"]
         return {
             "reviews": len(reviews),
-            "review_acceptance_rate": _ratio_or_none(sum(r["decision"] == "accept" for r in decided), len(decided)),
+            "review_acceptance_rate": _ratio_or_none(
+                sum(r["decision"] == "accept" for r in decided), len(decided)
+            ),
             "interventions": len(interventions),
-            "action_closure_rate": _ratio_or_none(sum(i["status"] == "done" for i in active), len(active)),
+            "action_closure_rate": _ratio_or_none(
+                sum(i["status"] == "done" for i in active), len(active)
+            ),
         }

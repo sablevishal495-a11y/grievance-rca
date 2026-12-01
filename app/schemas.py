@@ -14,10 +14,14 @@ _ROLE_PATTERN = r"^[A-Za-zऀ-ॿ ,.&()/\-]{2,80}$"
 
 
 class StrictModel(BaseModel):
+    """Base model: unknown fields are rejected and strings are trimmed."""
+
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
 class ClassifyRequest(StrictModel):
+    """One complaint to redact, classify and check for earlier repeats."""
+
     text: str = Field(min_length=3, max_length=2000)
     district: str | None = Field(default=None, max_length=40)
     block: str | None = Field(default=None, max_length=40)
@@ -33,12 +37,16 @@ class GrievanceIn(StrictModel):
     closed_at: date | None = None
     status: Literal["open", "closed"] = "open"
     reopened: bool = False
-    citizen_ref: str | None = Field(default=None, max_length=64, description="Hashed server-side, never stored")
+    citizen_ref: str | None = Field(
+        default=None, max_length=64, description="Hashed server-side, never stored"
+    )
     satisfaction: int | None = Field(default=None, ge=1, le=5)
     category: str | None = Field(default=None, max_length=40)
     source: Literal["typed", "speech_transcript"] = "typed"
     speech_consent: bool = Field(
-        default=False, description="Required for speech transcripts: STT only where the caller consented")
+        default=False,
+        description="Required for speech transcripts: STT only where the caller consented",
+    )
 
     @model_validator(mode="after")
     def _speech_needs_consent(self) -> GrievanceIn:
@@ -68,6 +76,8 @@ class GrievanceIn(StrictModel):
 
 
 class IngestRequest(StrictModel):
+    """A batch of de-identified grievances (at most 2,000 per request)."""
+
     grievances: list[GrievanceIn] = Field(min_length=1, max_length=2000)
 
 
@@ -82,6 +92,8 @@ class ReviewIn(StrictModel):
 
 
 class InterventionIn(StrictModel):
+    """A preventive intervention planned for a root-cause cluster."""
+
     cluster_id: str = Field(min_length=3, max_length=160, pattern=r"^[a-z0-9_\-]+$")
     action: str = Field(min_length=5, max_length=500)
     owner_role: str = Field(min_length=2, max_length=80, pattern=_ROLE_PATTERN)
@@ -96,9 +108,13 @@ class InterventionIn(StrictModel):
 
 
 class InterventionUpdate(StrictModel):
+    """A status change in the intervention lifecycle."""
+
     status: Literal["planned", "in_progress", "done", "dropped"]
     note: str = Field(default="", max_length=500)
 
 
 class SummaryRequest(StrictModel):
+    """Preferred language for a cluster summary."""
+
     language: Literal["en", "hi"] = "en"

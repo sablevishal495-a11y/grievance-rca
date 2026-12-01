@@ -4,5 +4,6 @@ pytest-cov
 httpx==0.29.0
 ruff
 mypy
+pylint
 bandit
 pip-audit

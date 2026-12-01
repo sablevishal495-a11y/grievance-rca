@@ -22,13 +22,15 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from .geo import DISTRICTS
+from .records import RawGrievance
 from .taxonomy import CATEGORY_BY_CODE
 
 AS_OF = date(2026, 11, 29)
 WEEKS = 16
 
 _TEMPLATE_DATA = json.loads(
-    (Path(__file__).with_name("data") / "sample_templates.json").read_text(encoding="utf-8"))
+    (Path(__file__).with_name("data") / "sample_templates.json").read_text(encoding="utf-8")
+)
 
 PLACES_EN: tuple[str, ...] = tuple(_TEMPLATE_DATA["places_en"])
 PLACES_HI: tuple[str, ...] = tuple(_TEMPLATE_DATA["places_hi"])
@@ -36,12 +38,14 @@ TEMPLATES: dict[tuple[str, str], tuple[str, ...]] = {
     (t["category"], t["root_cause"]): tuple(t["texts"]) for t in _TEMPLATE_DATA["templates"]
 }
 # Ambiguous / vague texts: realistic noise so classification is not trivial.
-NOISY: tuple[tuple[str, str], ...] = tuple((n["category"], n["text"]) for n in _TEMPLATE_DATA["noisy"])
+NOISY: tuple[tuple[str, str], ...] = tuple(
+    (n["category"], n["text"]) for n in _TEMPLATE_DATA["noisy"]
+)
 PII_SUFFIXES: tuple[str, ...] = tuple(_TEMPLATE_DATA["pii_suffixes"])
 
 
 @dataclass(frozen=True)
-class PlantedPattern:
+class PlantedPattern:  # pylint: disable=too-many-instance-attributes  # scenario spec
     """A recurring service-delivery failure injected into the synthetic data."""
 
     district: str
@@ -57,29 +61,31 @@ class PlantedPattern:
 
 
 PLANTED: tuple[PlantedPattern, ...] = (
-    PlantedPattern("Sehore", "Ashta", "water_supply", "handpump_failure", (5, 7), 22, 0.35, (1, 3), (1, 6)),
-    PlantedPattern("Vidisha", "Ganjbasoda", "water_supply", "pipeline_leak", (0, 1), 60, 0.10, (2, 4), (2, 5),
-                   spike=(9, 12)),
-    PlantedPattern("Bhopal", "Huzur", "sanitation", "drain_blockage", (3, 5), 18, 0.15, (1, 2), (1, 1)),
-    PlantedPattern("Raisen", "Begumganj", "pension", "payment_delay", (3, 4), 40, 0.20, (1, 3), (20, 45)),
-    PlantedPattern("Indore", "Mhow", "electricity", "transformer_failure", (2, 4), 25, 0.25, (2, 3), (1, 4)),
+    PlantedPattern(
+        "Sehore", "Ashta", "water_supply", "handpump_failure", (5, 7), 22, 0.35, (1, 3), (1, 6)
+    ),
+    PlantedPattern(
+        "Vidisha",
+        "Ganjbasoda",
+        "water_supply",
+        "pipeline_leak",
+        (0, 1),
+        60,
+        0.10,
+        (2, 4),
+        (2, 5),
+        spike=(9, 12),
+    ),
+    PlantedPattern(
+        "Bhopal", "Huzur", "sanitation", "drain_blockage", (3, 5), 18, 0.15, (1, 2), (1, 1)
+    ),
+    PlantedPattern(
+        "Raisen", "Begumganj", "pension", "payment_delay", (3, 4), 40, 0.20, (1, 3), (20, 45)
+    ),
+    PlantedPattern(
+        "Indore", "Mhow", "electricity", "transformer_failure", (2, 4), 25, 0.25, (2, 3), (1, 4)
+    ),
 )
-
-
-@dataclass(frozen=True)
-class RawGrievance:
-    """Source-system shape before redaction/enrichment."""
-
-    text: str
-    district: str
-    block: str
-    created_at: date
-    closed_at: date | None
-    status: str
-    reopened: bool
-    citizen_ref: str | None
-    satisfaction: int | None
-    category: str | None
 
 
 def _fill(rng: random.Random, template: str) -> str:
@@ -113,6 +119,7 @@ class _DatasetBuilder:
         self.out: list[RawGrievance] = []
 
     def day_in_week(self, week: int) -> date:
+        """A random day within week ``week`` of the window (never after AS_OF)."""
         return min(AS_OF, self.start + timedelta(days=week * 7 + self.rng.randint(0, 6)))
 
     def _pick_template(self) -> tuple[str, str]:
@@ -140,10 +147,23 @@ class _DatasetBuilder:
                 citizen = self._citizen(district, block, recent)
                 sla = CATEGORY_BY_CODE[category].sla_days
                 closed, status, reopened, sat = _outcome(
-                    self.rng, created, (1, max(2, int(sla * 1.3))), 0.07, (2, 5))
+                    self.rng, created, (1, max(2, int(sla * 1.3))), 0.07, (2, 5)
+                )
                 text = _with_pii(self.rng, _fill(self.rng, template))
-                self.out.append(RawGrievance(text, district, block, created, closed, status,
-                                             reopened, citizen, sat, category))
+                self.out.append(
+                    RawGrievance(
+                        text,
+                        district,
+                        block,
+                        created,
+                        closed,
+                        status,
+                        reopened,
+                        citizen,
+                        sat,
+                        category,
+                    )
+                )
 
     def planted(self, pattern: PlantedPattern) -> None:
         """A recurring failure: small complainant pool, optional late spike."""
@@ -154,10 +174,27 @@ class _DatasetBuilder:
             for _ in range(self.rng.randint(low, high)):
                 created = self.day_in_week(week)
                 closed, status, reopened, sat = _outcome(
-                    self.rng, created, pattern.resolution_days, pattern.reopen_p, pattern.satisfaction)
+                    self.rng,
+                    created,
+                    pattern.resolution_days,
+                    pattern.reopen_p,
+                    pattern.satisfaction,
+                )
                 text = _with_pii(self.rng, _fill(self.rng, self.rng.choice(templates)))
-                self.out.append(RawGrievance(text, pattern.district, pattern.block, created, closed,
-                                             status, reopened, self.rng.choice(pool), sat, pattern.category))
+                self.out.append(
+                    RawGrievance(
+                        text,
+                        pattern.district,
+                        pattern.block,
+                        created,
+                        closed,
+                        status,
+                        reopened,
+                        self.rng.choice(pool),
+                        sat,
+                        pattern.category,
+                    )
+                )
 
 
 def generate(seed: int = 42) -> list[RawGrievance]:

@@ -28,7 +28,7 @@ def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
 
 
 @dataclass(frozen=True)
-class Settings:
+class Settings:  # pylint: disable=too-many-instance-attributes  # one field per env var
     """Immutable application settings."""
 
     shadow_mode: bool = True

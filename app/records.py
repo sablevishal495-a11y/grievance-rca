@@ -13,8 +13,24 @@ from .taxonomy import CATEGORY_BY_CODE
 from .textproc import detect_language, normalize, shingles
 
 
+@dataclass(frozen=True)
+class RawGrievance:  # pylint: disable=too-many-instance-attributes  # flat source record
+    """One grievance as exported by the source system, before redaction and enrichment."""
+
+    text: str
+    district: str
+    block: str
+    created_at: date
+    closed_at: date | None
+    status: str
+    reopened: bool
+    citizen_ref: str | None
+    satisfaction: int | None
+    category: str | None
+
+
 @dataclass
-class Grievance:
+class Grievance:  # pylint: disable=too-many-instance-attributes  # flat analytics record
     """A single de-identified grievance plus derived analytics fields."""
 
     id: str
@@ -42,10 +58,12 @@ class Grievance:
 
     @property
     def department(self) -> str:
+        """Department responsible for this grievance's category."""
         return CATEGORY_BY_CODE[self.category].department
 
     @property
     def resolution_days(self) -> int | None:
+        """Days from filing to closure, or None while open."""
         return (self.closed_at - self.created_at).days if self.closed_at else None
 
     def breached_sla(self, as_of: date) -> bool:
@@ -61,44 +79,39 @@ def hash_citizen(reference: str, salt: str) -> str:
     return digest.hexdigest()[:20]
 
 
-def build_record(
-    *,
-    record_id: str,
-    text: str,
-    district: str,
-    block: str,
-    created_at: date,
-    closed_at: date | None,
-    status: str,
-    reopened: bool,
-    citizen_hash: str | None,
-    satisfaction: int | None,
-    label: str | None,
-) -> tuple[Grievance, dict[str, int]]:
-    """Redact, classify and enrich one grievance. Returns (record, redactions)."""
-    clean, redactions = redact(text)
-    result = classify(clean)
-    category = label if label in CATEGORY_BY_CODE else result.category
-    if category == result.category:
-        rc = result.root_cause
-    else:
-        rc, _ = assign_root_cause(normalize(clean), category)
+def _effective_labels(clean_text: str, source_label: str | None) -> tuple[str, str, str]:
+    """(predicted category, effective category, root cause) for a redacted text.
+
+    A valid category from the source system wins over the model's prediction;
+    the root cause is then looked up within the effective category.
+    """
+    result = classify(clean_text)
+    if source_label not in CATEGORY_BY_CODE or source_label == result.category:
+        return result.category, result.category, result.root_cause
+    root, _ = assign_root_cause(normalize(clean_text), source_label)
+    return result.category, source_label, root
+
+
+def build_record(record_id: str, raw: RawGrievance, salt: str) -> tuple[Grievance, dict[str, int]]:
+    """Redact, classify and enrich one grievance. Returns (record, redaction counts)."""
+    clean, redactions = redact(raw.text)
+    predicted, category, root = _effective_labels(clean, raw.category)
     record = Grievance(
         id=record_id,
         text=clean,
-        district=district,
-        block=block,
-        created_at=created_at,
-        closed_at=closed_at,
-        status=status,
-        reopened=reopened,
-        citizen_hash=citizen_hash,
-        satisfaction=satisfaction,
-        label=label if label in CATEGORY_BY_CODE else None,
+        district=raw.district,
+        block=raw.block,
+        created_at=raw.created_at,
+        closed_at=raw.closed_at,
+        status=raw.status,
+        reopened=raw.reopened,
+        citizen_hash=hash_citizen(raw.citizen_ref, salt) if raw.citizen_ref else None,
+        satisfaction=raw.satisfaction,
+        label=raw.category if raw.category in CATEGORY_BY_CODE else None,
         language=detect_language(clean),
-        predicted=result.category,
+        predicted=predicted,
         category=category,
-        root_cause=rc,
+        root_cause=root,
         shingles=shingles(clean),
     )
     return record, redactions
