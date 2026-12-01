@@ -1,0 +1,163 @@
+"""Explainable bilingual cluster summaries via Google Gemini, with a
+deterministic template fallback so the system works offline and in tests.
+
+Guardrails
+----------
+* Only aggregate statistics and already-redacted sample texts are sent.
+* The system instruction forbids naming or blaming individuals and limits
+  recommendations to service-level, preventive actions.
+* Model output is re-redacted and checked before it is returned.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from collections import OrderedDict
+from typing import Any
+
+from .config import Settings
+from .redaction import redact
+
+logger = logging.getLogger(__name__)
+
+SYSTEM_INSTRUCTION = (
+    "You are a decision-support analyst for the Madhya Pradesh CM Helpline (181). "
+    "You explain recurring grievance patterns to department officers. Rules: "
+    "1) Use only the statistics and redacted sample complaints provided; do not invent numbers. "
+    "2) Never name, identify, blame or recommend action against any complainant or officer. "
+    "3) Recommend preventive, service-level interventions only. "
+    "4) State uncertainty plainly. "
+    "Respond with JSON: {\"summary_en\": str, \"summary_hi\": str, \"evidence\": [str], "
+    "\"recommended_action\": str, \"caveats\": str}."
+)
+
+DISCLAIMER = (
+    "Decision support only. No automated action is taken against complainants or officers; "
+    "an authorised officer must review before acting."
+)
+
+
+def _pct(value: float) -> str:
+    return f"{round(100 * value)}%"
+
+
+def template_summary(cluster: dict[str, Any]) -> dict[str, Any]:
+    """Deterministic, explainable summary built straight from cluster signals."""
+    rates = cluster["rates"]
+    top = [d for d in cluster["drivers"] if float(d["contribution"]) > 0][:3]
+    evidence = [
+        f"{cluster['count']} complaints from {cluster['unique_complainants']} distinct complainants "
+        f"between {cluster['first_seen']} and {cluster['last_seen']}.",
+        f"{_pct(rates['repeat_rate'])} are repeats of an earlier complaint within 30 days.",
+        f"{cluster['repeated_after_closure']} closed complaints were followed by a repeat "
+        f"(possible closure without a lasting fix).",
+        f"{_pct(rates['sla_breach_rate'])} exceeded the {cluster['sla_days']}-day service standard; "
+        f"{_pct(rates['reopen_rate'])} of closures were reopened.",
+    ]
+    drivers = ", ".join(f"{d['factor'].replace('_', ' ')} (+{d['contribution']})" for d in top)
+    return {
+        "summary_en": (
+            f"{cluster['root_cause_label_en']} is a recurring problem in {cluster['block']}, "
+            f"{cluster['district']} ({cluster['category_label_en']}). Priority score "
+            f"{cluster['score']}/100, driven mainly by {drivers}."
+        ),
+        "summary_hi": (
+            f"{cluster['district']} जिले के {cluster['block']} में '{cluster['root_cause_label_hi']}' "
+            f"({cluster['category_label_hi']}) की समस्या बार-बार आ रही है। प्राथमिकता अंक "
+            f"{cluster['score']}/100 है; {cluster['count']} शिकायतों में से "
+            f"{cluster['repeat_count']} दोहराई गई शिकायतें हैं।"
+        ),
+        "evidence": evidence,
+        "recommended_action": cluster["recommended_intervention_en"],
+        "recommended_action_hi": cluster["recommended_intervention_hi"],
+        "caveats": "Rule-based summary; root cause is a hypothesis for officer review, not a finding.",
+    }
+
+
+class Summarizer:
+    """Gemini-backed summariser with an LRU cache and safe fallback."""
+
+    def __init__(self, settings: Settings, cache_size: int = 128) -> None:
+        self._settings = settings
+        self._client: Any = None
+        self._cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._cache_size = cache_size
+        self._lock = threading.Lock()
+
+    @property
+    def model_name(self) -> str:
+        return self._settings.gemini_model if self._settings.gemini_enabled else "template-v1"
+
+    def _get_client(self) -> Any:
+        if self._client is None:
+            from google import genai  # optional dependency, imported lazily
+
+            if self._settings.use_vertex_ai:
+                self._client = genai.Client(vertexai=True, project=self._settings.gcp_project,
+                                            location=self._settings.gcp_location)
+            else:
+                self._client = genai.Client(api_key=self._settings.gemini_api_key)
+        return self._client
+
+    def _call_gemini(self, cluster: dict[str, Any], samples: list[str]) -> dict[str, Any]:
+        from google.genai import types
+
+        facts = {k: cluster[k] for k in (
+            "district", "block", "category_label_en", "root_cause_label_en", "count",
+            "unique_complainants", "repeat_count", "repeated_after_closure", "sla_days",
+            "median_resolution_days", "rates", "score", "recommended_intervention_en", "weekly")}
+        prompt = (
+            "Cluster statistics (JSON):\n" + json.dumps(facts, ensure_ascii=False) +
+            "\n\nRedacted sample complaints:\n" + "\n".join(f"- {s}" for s in samples[:5])
+        )
+        response = self._get_client().models.generate_content(
+            model=self._settings.gemini_model,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=SYSTEM_INSTRUCTION,
+                temperature=0.2,
+                max_output_tokens=900,
+                response_mime_type="application/json",
+            ),
+        )
+        data = json.loads(response.text or "{}")
+        required = {"summary_en", "summary_hi", "evidence", "recommended_action", "caveats"}
+        if not required.issubset(data):
+            raise ValueError("Gemini response missing fields")
+        return data
+
+    @staticmethod
+    def _sanitize(value: Any) -> Any:
+        if isinstance(value, str):
+            return redact(value)[0][:1500]
+        if isinstance(value, list):
+            return [Summarizer._sanitize(v) for v in value[:8]]
+        return value
+
+    def summarize(self, cluster: dict[str, Any], samples: list[str], cache_key: str) -> dict[str, Any]:
+        """Return a summary dict with ``source`` = "gemini" or "template"."""
+        with self._lock:
+            if cache_key in self._cache:
+                self._cache.move_to_end(cache_key)
+                return self._cache[cache_key]
+
+        result: dict[str, Any] = template_summary(cluster)
+        source = "template"
+        if self._settings.gemini_enabled:
+            try:
+                generated = self._call_gemini(cluster, samples)
+                result = {**result, **{k: self._sanitize(v) for k, v in generated.items()
+                                       if k in {"summary_en", "summary_hi", "evidence",
+                                                "recommended_action", "caveats"}}}
+                source = "gemini"
+            except Exception:  # noqa: BLE001 - any model failure falls back safely
+                logger.exception("Gemini summary failed; using template fallback")
+        result = {**result, "source": source, "model": self.model_name, "disclaimer": DISCLAIMER}
+
+        with self._lock:
+            self._cache[cache_key] = result
+            while len(self._cache) > self._cache_size:
+                self._cache.popitem(last=False)
+        return result

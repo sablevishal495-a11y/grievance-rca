@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Grievance root-cause intelligence and repeat-complaint prevention for CM Helpline 181 officers.">
+  <meta name="color-scheme" content="light dark">
+  <title>Grievance Root-Cause Intelligence</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="skip">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="wrap header-row">
+      <div>
+        <h1 data-i18n="title">Grievance Root-Cause Intelligence</h1>
+        <p class="subtitle" data-i18n="subtitle">CM Helpline 181 · Repeat-complaint prevention for department officers</p>
+      </div>
+      <button type="button" id="lang-toggle" class="btn btn-ghost" aria-pressed="false" lang="hi">हिंदी</button>
+    </div>
+    <div id="shadow-banner" class="banner" role="note" hidden>
+      <div class="wrap">
+        <strong data-i18n="shadowTitle">Shadow mode.</strong>
+        <span data-i18n="shadowText">Recommendations are shown for review only and are not routed automatically. No automated action is ever taken against complainants or officers.</span>
+      </div>
+    </div>
+    <nav class="wrap section-nav" aria-label="Sections">
+      <a href="#overview" data-i18n="navOverview">Overview</a>
+      <a href="#clusters" data-i18n="navClusters">Root-cause clusters</a>
+      <a href="#alerts" data-i18n="navAlerts">Emerging alerts</a>
+      <a href="#map" data-i18n="navMap">Map</a>
+      <a href="#interventions" data-i18n="navInterventions">Interventions</a>
+      <a href="#check" data-i18n="navCheck">Check a complaint</a>
+      <a href="#quality" data-i18n="navQuality">Model quality &amp; audit</a>
+    </nav>
+  </header>
+
+  <main id="main" class="wrap" tabindex="-1">
+    <p id="status" class="visually-hidden" role="status" aria-live="polite"></p>
+
+    <form id="filters" class="filters" aria-label="Filters">
+      <label for="f-department"><span data-i18n="department">Department</span>
+        <select id="f-department" name="department"><option value="" data-i18n="all">All</option></select>
+      </label>
+      <label for="f-district"><span data-i18n="district">District</span>
+        <select id="f-district" name="district"><option value="" data-i18n="all">All</option></select>
+      </label>
+      <p class="as-of"><span data-i18n="asOf">Data as of</span> <time id="as-of"></time></p>
+    </form>
+
+    <section id="overview" aria-labelledby="h-overview">
+      <h2 id="h-overview" data-i18n="navOverview">Overview</h2>
+      <ul class="kpis" id="kpis" aria-label="Key indicators"></ul>
+      <figure class="card">
+        <figcaption data-i18n="trendCaption">Weekly complaints (bars) and repeat-complaint rate (line)</figcaption>
+        <div id="trend-chart" class="chart"></div>
+        <p id="trend-text" class="visually-hidden"></p>
+      </figure>
+    </section>
+
+    <section id="clusters" aria-labelledby="h-clusters">
+      <h2 id="h-clusters" data-i18n="navClusters">Root-cause clusters</h2>
+      <p class="hint" data-i18n="clustersHint">Ranked by an explainable priority score built from repeat rate, closures without a lasting fix, reopenings, service-standard breaches, low satisfaction and volume. Select a cluster to review it.</p>
+      <div class="table-wrap">
+        <table>
+          <caption class="visually-hidden" data-i18n="navClusters">Root-cause clusters</caption>
+          <thead><tr>
+            <th scope="col" data-i18n="score">Score</th>
+            <th scope="col" data-i18n="location">Location</th>
+            <th scope="col" data-i18n="rootCause">Likely root cause</th>
+            <th scope="col" data-i18n="complaints">Complaints</th>
+            <th scope="col" data-i18n="repeatRate">Repeat rate</th>
+            <th scope="col" data-i18n="topDriver">Top driver</th>
+            <th scope="col"><span class="visually-hidden" data-i18n="actions">Actions</span></th>
+          </tr></thead>
+          <tbody id="cluster-rows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="alerts" aria-labelledby="h-alerts">
+      <h2 id="h-alerts" data-i18n="navAlerts">Emerging alerts</h2>
+      <p class="hint" data-i18n="alertsHint">Weeks where a local issue is far above its own recent baseline.</p>
+      <ul id="alert-list" class="alert-list"></ul>
+    </section>
+
+    <section id="map" aria-labelledby="h-map">
+      <h2 id="h-map" data-i18n="navMap">Map</h2>
+      <p class="hint" data-i18n="mapHint">Block-level aggregates only (no individual locations). Circle size = complaints; colour = repeat rate; ring = active alert.</p>
+      <div class="map-layout">
+        <div id="map-chart" class="chart map-chart"></div>
+        <div class="table-wrap">
+          <table>
+            <caption data-i18n="mapTable">Blocks by repeat rate</caption>
+            <thead><tr>
+              <th scope="col" data-i18n="location">Location</th>
+              <th scope="col" data-i18n="complaints">Complaints</th>
+              <th scope="col" data-i18n="repeatRate">Repeat rate</th>
+              <th scope="col" data-i18n="rootCause">Likely root cause</th>
+            </tr></thead>
+            <tbody id="map-rows"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="interventions" aria-labelledby="h-interventions">
+      <h2 id="h-interventions" data-i18n="navInterventions">Interventions</h2>
+      <p class="hint" data-i18n="interventionsHint">Preventive actions and their effect: weekly complaints and repeat rate in the 4 weeks before vs after the start date.</p>
+      <div class="table-wrap">
+        <table>
+          <caption class="visually-hidden" data-i18n="navInterventions">Interventions</caption>
+          <thead><tr>
+            <th scope="col" data-i18n="location">Location</th>
+            <th scope="col" data-i18n="action">Action</th>
+            <th scope="col" data-i18n="owner">Owner (role)</th>
+            <th scope="col" data-i18n="due">Due</th>
+            <th scope="col" data-i18n="impact">Before → after (per week)</th>
+            <th scope="col" data-i18n="status">Status</th>
+          </tr></thead>
+          <tbody id="intervention-rows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="check" aria-labelledby="h-check">
+      <h2 id="h-check" data-i18n="navCheck">Check a complaint</h2>
+      <form id="classify-form" class="card form-grid">
+        <label for="c-text" class="span-2"><span data-i18n="complaintText">Complaint text (Hindi or English)</span>
+          <textarea id="c-text" name="text" rows="4" minlength="3" maxlength="2000" required
+            aria-describedby="c-text-help"></textarea>
+        </label>
+        <p id="c-text-help" class="hint span-2" data-i18n="complaintHelp">Personal details (phone, Aadhaar, names, e-mail) are redacted before analysis.</p>
+        <label for="c-district"><span data-i18n="district">District</span>
+          <select id="c-district" name="district"><option value="" data-i18n="any">Any</option></select>
+        </label>
+        <div class="form-actions"><button type="submit" class="btn" data-i18n="analyse">Analyse</button></div>
+      </form>
+      <div id="classify-result" class="card" hidden tabindex="-1"></div>
+    </section>
+
+    <section id="quality" aria-labelledby="h-quality">
+      <h2 id="h-quality" data-i18n="navQuality">Model quality &amp; audit</h2>
+      <div class="two-col">
+        <div class="table-wrap">
+          <table>
+            <caption data-i18n="f1Caption">Classification quality on labelled history</caption>
+            <thead><tr>
+              <th scope="col" data-i18n="category">Category</th>
+              <th scope="col">Precision</th><th scope="col">Recall</th><th scope="col">F1</th>
+              <th scope="col" data-i18n="support">Support</th>
+            </tr></thead>
+            <tbody id="f1-rows"></tbody>
+          </table>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <caption><span data-i18n="auditCaption">Audit log (hash-chained)</span> <span id="audit-valid"></span></caption>
+            <thead><tr>
+              <th scope="col">#</th><th scope="col" data-i18n="event">Event</th>
+              <th scope="col" data-i18n="subject">Subject</th><th scope="col" data-i18n="source">Source</th>
+              <th scope="col">Hash</th>
+            </tr></thead>
+            <tbody id="audit-rows"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="cluster-dialog" aria-labelledby="d-title">
+    <div class="dialog-head">
+      <h2 id="d-title"></h2>
+      <button type="button" class="btn btn-ghost" id="d-close" data-i18n="close">Close</button>
+    </div>
+    <div id="d-body"></div>
+
+    <h3 data-i18n="explainTitle">Explainable summary</h3>
+    <div id="d-summary" aria-live="polite"><button type="button" class="btn" id="d-summarize" data-i18n="generate">Generate summary</button></div>
+
+    <h3 data-i18n="reviewTitle">Officer review of root cause</h3>
+    <form id="review-form" class="form-grid">
+      <fieldset class="span-2">
+        <legend data-i18n="decision">Decision</legend>
+        <label><input type="radio" name="decision" value="accept" required> <span data-i18n="accept">Accept</span></label>
+        <label><input type="radio" name="decision" value="reject"> <span data-i18n="reject">Reject / correct</span></label>
+        <label><input type="radio" name="decision" value="needs_more_data"> <span data-i18n="needsData">Needs more data</span></label>
+      </fieldset>
+      <label for="r-correct"><span data-i18n="correctTo">Correct root cause to</span>
+        <select id="r-correct" name="corrected_root_cause"><option value="">—</option></select>
+      </label>
+      <label for="r-role"><span data-i18n="yourRole">Your role</span>
+        <input id="r-role" name="reviewer_role" required minlength="2" maxlength="80" autocomplete="organization-title" value="District Nodal Officer">
+      </label>
+      <label for="r-note" class="span-2"><span data-i18n="note">Note</span>
+        <textarea id="r-note" name="note" rows="2" maxlength="500"></textarea>
+      </label>
+      <div class="form-actions span-2"><button type="submit" class="btn" data-i18n="submitReview">Submit review</button></div>
+    </form>
+
+    <h3 data-i18n="planTitle">Plan a preventive intervention</h3>
+    <form id="intervention-form" class="form-grid">
+      <label for="i-action" class="span-2"><span data-i18n="action">Action</span>
+        <textarea id="i-action" name="action" rows="2" required minlength="5" maxlength="500"></textarea>
+      </label>
+      <label for="i-owner"><span data-i18n="owner">Owner (role)</span>
+        <input id="i-owner" name="owner_role" required minlength="2" maxlength="80">
+      </label>
+      <label for="i-start"><span data-i18n="start">Start</span><input id="i-start" name="start_date" type="date" required></label>
+      <label for="i-due"><span data-i18n="due">Due</span><input id="i-due" name="due_date" type="date" required></label>
+      <div class="form-actions"><button type="submit" class="btn" data-i18n="createIntervention">Create intervention</button></div>
+    </form>
+  </dialog>
+
+  <footer class="wrap site-footer">
+    <p id="disclaimer"></p>
+    <p data-i18n="dataNote">Demo uses synthetic, de-identified data. Request current CM Helpline baseline figures from the department before the pilot.</p>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,8 @@
+fastapi==0.165.0
+uvicorn==0.55.0
+pydantic==2.14.4
+# Google Gemini (summaries). Optional at runtime: without GEMINI_API_KEY the
+# app uses its deterministic template summaries.
+google-genai==3.6.1
+# Optional: add google-cloud-firestore==2.34.1 to persist reviews/interventions
+# in Firestore (FIRESTORE_ENABLED=true). Not needed for the Vercel deployment.

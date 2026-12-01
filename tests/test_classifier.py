@@ -1,0 +1,53 @@
+import pytest
+
+from app.classifier import classify, evaluate
+from app.taxonomy import CATEGORIES, matched_terms
+
+
+@pytest.mark.parametrize(
+    ("text", "category", "root"),
+    [
+        ("The handpump in Rampur is broken, no drinking water", "water_supply", "handpump_failure"),
+        ("गांव का हैंडपंप खराब है, पानी नहीं मिल रहा", "water_supply", "handpump_failure"),
+        ("Transformer burnt again, no electricity", "electricity", "transformer_failure"),
+        ("वृद्धावस्था पेंशन 3 महीने से नहीं मिली", "pension", "payment_delay"),
+        ("नाली चोक है, सीवर का पानी सड़क पर", "sanitation", "drain_blockage"),
+        ("Big potholes on the road", "roads", "potholes"),
+        ("नामांतरण का आवेदन लंबित है", "land_revenue", "mutation_delay"),
+        ("अंगूठा मशीन में नहीं लग रहा, राशन नहीं मिला", "ration_pds", "biometric_failure"),
+    ],
+)
+def test_classifies_bilingual_complaints(text, category, root):
+    result = classify(text)
+    assert (result.category, result.root_cause) == (category, root)
+    assert result.category_terms or result.root_cause_terms  # explainable
+    assert 0 < result.confidence <= 1
+
+
+def test_unknown_text_routes_to_other():
+    result = classify("hello, I have a question about something")
+    assert result.category == "other" and result.root_cause == "unclassified" and result.confidence == 0
+
+
+def test_latin_terms_respect_word_boundaries():
+    assert matched_terms("billion dollars", ("bill",)) == []
+    assert matched_terms("electricity bill high", ("bill",)) == ["bill"]
+
+
+def test_every_category_has_roles_not_people():
+    for category in CATEGORIES:
+        assert category.owner_role and category.sla_days > 0
+        assert category.root_causes, category.code
+
+
+def test_evaluate_computes_macro_f1():
+    report = evaluate([("a", "a"), ("a", "b"), ("b", "b"), ("b", "b")])
+    per = {c["category"]: c for c in report["per_class"]}
+    assert per["a"]["precision"] == 1.0 and per["a"]["recall"] == 0.5
+    assert per["b"]["precision"] == pytest.approx(0.667, abs=1e-3)
+    assert report["accuracy"] == 0.75
+    assert report["macro_f1"] == pytest.approx((0.667 + 0.8) / 2, abs=1e-3)
+
+
+def test_evaluate_empty():
+    assert evaluate([])["macro_f1"] == 0.0
