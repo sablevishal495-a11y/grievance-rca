@@ -33,8 +33,10 @@ SYSTEM_INSTRUCTION = (
     "\"recommended_action\": str, \"caveats\": str}."
 )
 
-# Stable Gemini models tried in order if the configured one returns 404.
+# Stable Gemini models tried in order when a model is retired (404) or overloaded (429/5xx).
 FALLBACK_MODELS = ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
+RETRYABLE_CODES = frozenset({404, 429, 500, 503})
+GEMINI_TIMEOUT_MS = 15_000
 
 DISCLAIMER = (
     "Decision support only. No automated action is taken against complainants or officers; "
@@ -99,12 +101,15 @@ class Summarizer:
     def _get_client(self) -> Any:
         if self._client is None:
             from google import genai  # optional dependency, imported lazily
+            from google.genai import types
 
+            # Bound each call so fallbacks fit inside the serverless time limit.
+            http_options = types.HttpOptions(timeout=GEMINI_TIMEOUT_MS)
             if self._settings.use_vertex_ai:
                 self._client = genai.Client(vertexai=True, project=self._settings.gcp_project,
-                                            location=self._settings.gcp_location)
+                                            location=self._settings.gcp_location, http_options=http_options)
             else:
-                self._client = genai.Client(api_key=self._settings.gemini_api_key)
+                self._client = genai.Client(api_key=self._settings.gemini_api_key, http_options=http_options)
         return self._client
 
     def _call_gemini(self, cluster: dict[str, Any], samples: list[str]) -> dict[str, Any]:
@@ -127,19 +132,26 @@ class Summarizer:
             response_mime_type="application/json",
         )
         response = None
+        last_error: Exception | None = None
         for model in self._candidate_models():
             try:
                 response = self._get_client().models.generate_content(
                     model=model, contents=prompt, config=config)
             except Exception as exc:
-                if getattr(exc, "code", None) == 404:  # model retired/unavailable: try the next one
-                    logger.warning("Gemini model %s unavailable; trying fallback", model)
+                # Retired (404) or overloaded/rate-limited (429/5xx) models are
+                # skipped: each model has separate capacity. Other errors
+                # (bad key, bad request) are not retried.
+                if getattr(exc, "code", None) in RETRYABLE_CODES:
+                    logger.warning("Gemini model %s returned %s; trying fallback", model, exc.code)
+                    last_error = exc
                     continue
                 raise
             self._active_model = model
             break
         if response is None:
-            raise LookupError("No configured Gemini model is available (404)")
+            if last_error is not None:
+                raise last_error
+            raise LookupError("No Gemini model configured")
         if not response.text:
             raise ValueError("Gemini returned an empty response")
         data = json.loads(response.text)

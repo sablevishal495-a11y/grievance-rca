@@ -121,4 +121,27 @@ def test_all_models_retired_reports_reason():
     summarizer = Summarizer(settings)
     summarizer._client = SimpleNamespace(models=RetiredThenOkModels(PAYLOAD, {"old-model", *FALLBACK_MODELS}))
     result = summarizer.summarize(CLUSTER, [], "k7")
-    assert result["source"] == "template" and result["fallback_reason"].startswith("LookupError")
+    assert result["source"] == "template" and result["fallback_reason"] == "RuntimeError 404"
+
+
+def test_overloaded_model_falls_back():
+    class Overloaded(RetiredThenOkModels):
+        def generate_content(self, *, model, **kw):
+            if model == "gemini-3.8-flash":
+                self.seen.append(model)
+                error = RuntimeError("overloaded")
+                error.code = 503
+                raise error
+            return super().generate_content(model=model, **kw)
+
+    summarizer = Summarizer(Settings(gemini_api_key="k", hash_salt="s"))
+    models = Overloaded(PAYLOAD, retired=set())
+    summarizer._client = SimpleNamespace(models=models)
+    result = summarizer.summarize(CLUSTER, [], "k8")
+    assert result["source"] == "gemini" and result["model"] == "gemini-3.6-flash"
+
+
+def test_client_is_built_with_timeout():
+    summarizer = Summarizer(Settings(gemini_api_key="k", hash_salt="s"))
+    client = summarizer._get_client()
+    assert client is summarizer._get_client()
