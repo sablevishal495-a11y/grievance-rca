@@ -20,6 +20,7 @@ from typing import Any
 import httpx2  # google-genai's own HTTP transport (installed with the SDK)
 from google import genai
 from google.genai import errors, types
+from pydantic import BaseModel, Field, ValidationError
 
 from .config import Settings
 from .redaction import redact
@@ -61,6 +62,16 @@ SUMMARY_FACTS = (
     "recommended_intervention_en",
     "weekly",
 )
+
+
+class GeminiSummary(BaseModel):
+    """Structured output Gemini must return (also sent to the API as the response schema)."""
+
+    summary_en: str = Field(description="2-3 sentence explanation for officers, in English")
+    summary_hi: str = Field(description="The same explanation in Hindi")
+    evidence: list[str] = Field(description="Facts from the statistics that support the summary")
+    recommended_action: str = Field(description="One preventive, service-level intervention")
+    caveats: str = Field(description="Uncertainty and limits of the evidence")
 
 
 class GeminiUnavailableError(RuntimeError):
@@ -167,6 +178,7 @@ class Summarizer:
             # budget and must not truncate the JSON answer.
             max_output_tokens=8192,
             response_mime_type="application/json",
+            response_schema=GeminiSummary,  # structured output: the model must fill every field
         )
         return _parse_summary(self._generate(prompt, config))
 
@@ -257,9 +269,10 @@ def _parse_summary(text: str) -> dict[str, Any]:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
         raise GeminiUnavailableError("invalid JSON from model") from exc
-    if not isinstance(data, dict) or not SUMMARY_FIELDS.issubset(data):
-        raise GeminiUnavailableError("model response missing fields")
-    return data
+    try:
+        return GeminiSummary.model_validate(data).model_dump()
+    except ValidationError as exc:
+        raise GeminiUnavailableError("model response missing fields") from exc
 
 
 def _sanitize(value: Any) -> Any:
