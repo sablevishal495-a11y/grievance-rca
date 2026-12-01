@@ -51,3 +51,34 @@ def test_falls_back_when_gemini_returns_bad_json():
     summarizer = Summarizer(_gemini_settings())
     summarizer._client = SimpleNamespace(models=FakeModels({"unexpected": True}))
     assert summarizer.summarize(CLUSTER, [], "k2")["source"] == "template"
+
+
+class FailingModels:
+    def __init__(self):
+        self.calls = 0
+
+    def generate_content(self, **_):
+        self.calls += 1
+        error = RuntimeError("boom")
+        error.code = 400
+        error.status = "INVALID_ARGUMENT"
+        raise error
+
+
+def test_failure_reports_reason_and_is_not_cached():
+    summarizer = Summarizer(_gemini_settings())
+    models = FailingModels()
+    summarizer._client = SimpleNamespace(models=models)
+    first = summarizer.summarize(CLUSTER, [], "k3")
+    summarizer.summarize(CLUSTER, [], "k3")
+    assert first["source"] == "template" and first["model"] == "template-v1"
+    assert first["fallback_reason"] == "RuntimeError 400 INVALID_ARGUMENT"
+    assert models.calls == 2  # retried, not served from cache
+
+
+def test_empty_gemini_response_falls_back():
+    summarizer = Summarizer(_gemini_settings())
+    summarizer._client = SimpleNamespace(
+        models=SimpleNamespace(generate_content=lambda **_: SimpleNamespace(text=None)))
+    result = summarizer.summarize(CLUSTER, [], "k4")
+    assert result["source"] == "template" and "empty response" in result["fallback_reason"]

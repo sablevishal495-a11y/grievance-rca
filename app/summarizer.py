@@ -118,11 +118,16 @@ class Summarizer:
             config=types.GenerateContentConfig(
                 system_instruction=SYSTEM_INSTRUCTION,
                 temperature=0.2,
-                max_output_tokens=900,
+                max_output_tokens=2048,
                 response_mime_type="application/json",
+                # Thinking tokens count against max_output_tokens on 2.5 models
+                # and can truncate the JSON; this task needs no deliberation.
+                thinking_config=types.ThinkingConfig(thinking_budget=0),
             ),
         )
-        data = json.loads(response.text or "{}")
+        if not response.text:
+            raise ValueError("Gemini returned an empty response")
+        data = json.loads(response.text)
         required = {"summary_en", "summary_hi", "evidence", "recommended_action", "caveats"}
         if not required.issubset(data):
             raise ValueError("Gemini response missing fields")
@@ -144,20 +149,38 @@ class Summarizer:
                 return self._cache[cache_key]
 
         result: dict[str, Any] = template_summary(cluster)
-        source = "template"
+        source, model, fallback_reason = "template", "template-v1", None
         if self._settings.gemini_enabled:
             try:
                 generated = self._call_gemini(cluster, samples)
                 result = {**result, **{k: self._sanitize(v) for k, v in generated.items()
                                        if k in {"summary_en", "summary_hi", "evidence",
                                                 "recommended_action", "caveats"}}}
-                source = "gemini"
-            except Exception:  # noqa: BLE001 - any model failure falls back safely
+                source, model = "gemini", self._settings.gemini_model
+            except Exception as exc:  # noqa: BLE001 - any model failure falls back safely
                 logger.exception("Gemini summary failed; using template fallback")
-        result = {**result, "source": source, "model": self.model_name, "disclaimer": DISCLAIMER}
+                fallback_reason = _describe_error(exc)
+        result = {**result, "source": source, "model": model, "disclaimer": DISCLAIMER}
+        if fallback_reason:
+            result["fallback_reason"] = fallback_reason
 
-        with self._lock:
-            self._cache[cache_key] = result
-            while len(self._cache) > self._cache_size:
-                self._cache.popitem(last=False)
+        # Only cache successful model output (or template-only mode), so a
+        # transient Gemini failure is retried on the next request.
+        if source == "gemini" or not self._settings.gemini_enabled:
+            with self._lock:
+                self._cache[cache_key] = result
+                while len(self._cache) > self._cache_size:
+                    self._cache.popitem(last=False)
         return result
+
+
+def _describe_error(exc: Exception) -> str:
+    """Short, secret-free description of a model failure (type and HTTP status only)."""
+    parts = [type(exc).__name__]
+    for attr in ("code", "status"):
+        value = getattr(exc, attr, None)
+        if value is not None:
+            parts.append(str(value))
+    if isinstance(exc, ValueError):  # includes JSONDecodeError; our own messages only
+        parts.append(redact(str(exc))[0][:120])
+    return " ".join(parts)
