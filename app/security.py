@@ -27,6 +27,15 @@ SECURITY_HEADERS = {
     "Cross-Origin-Resource-Policy": "same-origin",
 }
 
+# The interactive API docs (Swagger UI) need its CDN bundle and an inline
+# bootstrap script; this relaxed policy applies to those two pages only.
+DOCS_PATHS = frozenset({"/docs", "/docs/oauth2-redirect"})
+DOCS_CSP = (
+    "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "style-src 'self' https://cdn.jsdelivr.net; img-src 'self' data: https://fastapi.tiangolo.com; "
+    "connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+)
+
 MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
@@ -80,10 +89,13 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             if length is not None and (not length.isdigit() or int(length) > self.max_body_bytes):
                 return self._secure(JSONResponse({"detail": "Request body too large"}, status_code=413))
             if not self.limiter.allow(client_key(request)):
-                response = JSONResponse({"detail": "Too many requests"}, status_code=429)
-                response.headers["Retry-After"] = "60"
-                return self._secure(response)
-        return self._secure(await call_next(request))
+                limited = JSONResponse({"detail": "Too many requests"}, status_code=429)
+                limited.headers["Retry-After"] = "60"
+                return self._secure(limited)
+        response = await call_next(request)
+        if request.url.path in DOCS_PATHS:
+            response.headers["Content-Security-Policy"] = DOCS_CSP
+        return self._secure(response)
 
     @staticmethod
     def _secure(response: Response) -> Response:

@@ -69,7 +69,8 @@ class FirestoreRepository:
         if not ref.get().exists:
             return None
         ref.update(fields)
-        return ref.get().to_dict()
+        updated: Doc | None = ref.get().to_dict()
+        return updated
 
     def list(self, collection: str) -> list[Doc]:
         query = self._client.collection(collection).order_by("created_at").limit(1000)

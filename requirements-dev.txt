@@ -3,3 +3,6 @@ pytest==9.2.0
 pytest-cov
 httpx==0.29.0
 ruff
+mypy
+bandit
+pip-audit

@@ -23,6 +23,7 @@ from collections import defaultdict, deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from typing import TypedDict
 
 from .records import Grievance
 from .taxonomy import CATEGORY_BY_CODE, root_cause
@@ -38,6 +39,15 @@ SCORE_WEIGHTS: dict[str, float] = {
 }
 
 ClusterKey = tuple[str, str, str, str]
+
+
+class Driver(TypedDict):
+    """One named, weighted contribution to a cluster's priority score."""
+
+    factor: str
+    value: float
+    weight: float
+    contribution: float
 
 
 def week_start(day: date) -> date:
@@ -74,7 +84,7 @@ class Cluster:
     last_seen: date | None = None
     rates: dict[str, float] = field(default_factory=dict)
     score: float = 0.0
-    drivers: list[dict[str, float | str]] = field(default_factory=list)
+    drivers: list[Driver] = field(default_factory=list)
 
     @property
     def key(self) -> ClusterKey:
@@ -182,15 +192,48 @@ def _score(cluster: Cluster, volume_reference: int) -> None:
         "low_satisfaction_rate": _rate(cluster.low_satisfaction, cluster.rated),
         "volume": round(min(1.0, cluster.count / volume_reference), 3),
     }
-    drivers = [
-        {"factor": name, "value": rates[name], "weight": weight,
-         "contribution": round(100 * weight * rates[name], 1)}
+    drivers: list[Driver] = [
+        Driver(factor=name, value=rates[name], weight=weight,
+               contribution=round(100 * weight * rates[name], 1))
         for name, weight in SCORE_WEIGHTS.items()
     ]
-    drivers.sort(key=lambda d: -float(d["contribution"]))
+    drivers.sort(key=lambda d: -d["contribution"])
     cluster.rates = rates
     cluster.drivers = drivers
-    cluster.score = round(sum(float(d["contribution"]) for d in drivers), 1)
+    cluster.score = round(sum(d["contribution"] for d in drivers), 1)
+
+
+def _make_cluster(key: ClusterKey, items: list[Grievance], week_index: dict[date, int],
+                  as_of: date) -> Cluster:
+    """Aggregate one group of grievances into a cluster (signals only, no score)."""
+    weekly = [0] * len(week_index)
+    for g in items:
+        weekly[week_index[week_start(g.created_at)]] += 1
+    resolution = [d for g in items if (d := g.resolution_days) is not None]
+    rated = [g.satisfaction for g in items if g.satisfaction is not None]
+    closed = sum(g.closed_at is not None for g in items)
+    return Cluster(
+        id=cluster_id(key),
+        district=key[0],
+        block=key[1],
+        category=key[2],
+        root_cause=key[3],
+        grievance_ids=[g.id for g in sorted(items, key=lambda r: r.created_at, reverse=True)],
+        weekly=weekly,
+        count=len(items),
+        unique_complainants=len({g.citizen_hash or g.id for g in items}),
+        repeat_count=sum(g.is_repeat for g in items),
+        reopen_count=sum(g.reopened for g in items),
+        closed_count=closed,
+        open_count=len(items) - closed,
+        sla_breaches=sum(g.breached_sla(as_of) for g in items),
+        rated=len(rated),
+        low_satisfaction=sum(1 for s in rated if s <= 2),
+        repeated_after_closure=sum(g.repeated_after_closure for g in items),
+        median_resolution_days=statistics.median(resolution) if resolution else None,
+        first_seen=min(g.created_at for g in items),
+        last_seen=max(g.created_at for g in items),
+    )
 
 
 def build_clusters(
@@ -202,39 +245,11 @@ def build_clusters(
         groups[(g.district, g.block, g.category, g.root_cause)].append(g)
 
     week_index = {w: i for i, w in enumerate(weeks)}
-    clusters: dict[str, Cluster] = {}
-    for key, items in groups.items():
-        if len(items) < min_size:
-            continue
-        weekly = [0] * len(weeks)
-        for g in items:
-            weekly[week_index[week_start(g.created_at)]] += 1
-        resolution = [d for g in items if (d := g.resolution_days) is not None]
-        rated = [g.satisfaction for g in items if g.satisfaction is not None]
-        cid = cluster_id(key)
-        clusters[cid] = Cluster(
-            id=cid,
-            district=key[0],
-            block=key[1],
-            category=key[2],
-            root_cause=key[3],
-            grievance_ids=[g.id for g in sorted(items, key=lambda r: r.created_at, reverse=True)],
-            weekly=weekly,
-            count=len(items),
-            unique_complainants=len({g.citizen_hash or g.id for g in items}),
-            repeat_count=sum(g.is_repeat for g in items),
-            reopen_count=sum(g.reopened for g in items),
-            closed_count=sum(g.closed_at is not None for g in items),
-            open_count=sum(g.closed_at is None for g in items),
-            sla_breaches=sum(g.breached_sla(as_of) for g in items),
-            rated=len(rated),
-            low_satisfaction=sum(1 for s in rated if s <= 2),
-            repeated_after_closure=sum(g.repeated_after_closure for g in items),
-            median_resolution_days=statistics.median(resolution) if resolution else None,
-            first_seen=min(g.created_at for g in items),
-            last_seen=max(g.created_at for g in items),
-        )
-
+    clusters = {
+        cluster_id(key): _make_cluster(key, items, week_index, as_of)
+        for key, items in groups.items()
+        if len(items) >= min_size
+    }
     volume_reference = max([10, *(c.count for c in clusters.values())])
     for cluster in clusters.values():
         _score(cluster, volume_reference)
@@ -325,7 +340,7 @@ def build_alerts(
                 f"जबकि सामान्य औसत {first_flag['baseline_mean']} प्रति सप्ताह है (z = {flags[latest]['z_score']})।"
             ),
         })
-    alerts.sort(key=lambda a: -float(a["z_score"]))  # type: ignore[arg-type]
+    alerts.sort(key=lambda a: -float(str(a["z_score"])))
     return alerts
 
 

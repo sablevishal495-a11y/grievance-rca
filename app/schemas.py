@@ -36,9 +36,14 @@ class GrievanceIn(StrictModel):
     citizen_ref: str | None = Field(default=None, max_length=64, description="Hashed server-side, never stored")
     satisfaction: int | None = Field(default=None, ge=1, le=5)
     category: str | None = Field(default=None, max_length=40)
+    source: Literal["typed", "speech_transcript"] = "typed"
+    speech_consent: bool = Field(
+        default=False, description="Required for speech transcripts: STT only where the caller consented")
 
     @model_validator(mode="after")
     def _check(self) -> GrievanceIn:
+        if self.source == "speech_transcript" and not self.speech_consent:
+            raise ValueError("speech transcripts are accepted only with recorded caller consent")
         if not is_valid_location(self.district, self.block):
             raise ValueError("district/block is not part of the pilot geography")
         if self.closed_at and self.closed_at < self.created_at:

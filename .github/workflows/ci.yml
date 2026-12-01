@@ -18,4 +18,8 @@ jobs:
           cache: pip
       - run: pip install -r requirements-dev.txt
       - run: ruff check app tests
+      - run: pip install mypy bandit pip-audit
+      - run: mypy app --strict --ignore-missing-imports
+      - run: bandit -r app -q
+      - run: pip-audit -r requirements.txt
       - run: pytest --cov=app --cov-fail-under=90

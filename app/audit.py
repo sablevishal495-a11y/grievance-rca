@@ -36,7 +36,7 @@ class AuditLog:
                input_payload: Any = None, output_payload: Any = None) -> dict[str, Any]:
         """Append an entry; ``actor`` is a role or 'system', never a person."""
         with self._lock:
-            entry = {
+            entry: dict[str, Any] = {
                 "seq": (self._entries[-1]["seq"] + 1) if self._entries else 1,
                 "ts": datetime.now(UTC).isoformat(timespec="seconds"),
                 "event": event,

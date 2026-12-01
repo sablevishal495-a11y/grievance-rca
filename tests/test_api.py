@@ -1,5 +1,7 @@
 import re
 
+import pytest
+
 from app.audit import AuditLog
 from app.config import Settings
 from app.main import create_app
@@ -126,13 +128,54 @@ def test_intervention_lifecycle_and_impact(client):
     assert client.post("/api/interventions", json=bad_dates).status_code == 422
 
 
-def test_ingest_endpoint(client):
-    before = client.get("/api/overview").json()["total"]
-    body = {"grievances": [{"text": "Transformer burnt, call 9876543210", "district": "Indore", "block": "Mhow",
-                            "created_at": "2026-11-28", "citizen_ref": "CMH-123", "category": "electricity"}]}
-    response = client.post("/api/grievances", json=body)
-    assert response.status_code == 201 and response.json()["redactions"]["redacted_phone"] == 1
-    assert client.get("/api/overview").json()["total"] == before + 1
+INGEST_BODY = {"grievances": [{"text": "Transformer burnt, call 9876543210", "district": "Indore", "block": "Mhow",
+                               "created_at": "2026-11-28", "citizen_ref": "CMH-123", "category": "electricity"}]}
+
+
+def test_ingest_requires_configured_token(client):
+    assert client.post("/api/grievances", json=INGEST_BODY).status_code == 403  # no INGEST_TOKEN set
+
+
+def test_ingest_with_token():
+    from fastapi.testclient import TestClient
+
+    with TestClient(create_app(Settings(hash_salt="s", ingest_token="t0ken", rate_limit_per_minute=1000))) as c:
+        assert c.post("/api/grievances", json=INGEST_BODY,
+                      headers={"Authorization": "Bearer wrong"}).status_code == 401
+        before = c.get("/api/overview").json()["total"]
+        response = c.post("/api/grievances", json=INGEST_BODY, headers={"Authorization": "Bearer t0ken"})
+        assert response.status_code == 201 and response.json()["redactions"]["redacted_phone"] == 1
+        assert c.get("/api/overview").json()["total"] == before + 1
+
+
+def test_speech_transcripts_need_consent():
+    from app.schemas import GrievanceIn
+
+    base = {"text": "pipe leak", "district": "Indore", "block": "Mhow", "created_at": "2026-11-01"}
+    assert GrievanceIn(**base).source == "typed"
+    assert GrievanceIn(**base, source="speech_transcript", speech_consent=True)
+    with pytest.raises(ValueError, match="consent"):
+        GrievanceIn(**base, source="speech_transcript")
+
+
+def test_capacity_limits():
+    from fastapi.testclient import TestClient
+
+    settings = Settings(hash_salt="s", max_officer_docs=10, max_records=1072, ingest_token="t",
+                        rate_limit_per_minute=1000)
+    with TestClient(create_app(settings)) as c:
+        cid = c.get("/api/clusters?limit=1").json()[0]["id"]
+        body = {"cluster_id": cid, "decision": "accept", "reviewer_role": "Officer"}
+        codes = [c.post("/api/reviews", json=body).status_code for _ in range(11)]
+        assert codes[:10] == [201] * 10 and codes[10] == 507
+        # seed data (1,072) fills max_records exactly, so any further ingest is refused
+        assert c.post("/api/grievances", json=INGEST_BODY, headers={"Authorization": "Bearer t"}).status_code == 507
+
+
+def test_docs_page_gets_scoped_csp(seeded_client):
+    docs = seeded_client.get("/docs")
+    assert docs.status_code == 200 and "cdn.jsdelivr.net" in docs.headers["content-security-policy"]
+    assert "jsdelivr" not in seeded_client.get("/").headers["content-security-policy"]
 
 
 def test_rate_limit_and_body_limit():

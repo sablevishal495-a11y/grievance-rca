@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import lru_cache
+from typing import Any
 
 from .taxonomy import CATEGORIES, CATEGORY_BY_CODE, OTHER, UNCLASSIFIED, matched_terms
 from .textproc import normalize
@@ -26,7 +28,8 @@ class Classification:
 def assign_root_cause(normalized_text: str, category_code: str) -> tuple[str, tuple[str, ...]]:
     """Pick the root cause in a category whose terms best match the text."""
     category = CATEGORY_BY_CODE.get(category_code, OTHER)
-    best_code, best_terms = UNCLASSIFIED.code, ()
+    best_code: str = UNCLASSIFIED.code
+    best_terms: tuple[str, ...] = ()
     for rc in category.root_causes:
         hits = matched_terms(normalized_text, rc.terms)
         if len(hits) > len(best_terms):
@@ -36,7 +39,12 @@ def assign_root_cause(normalized_text: str, category_code: str) -> tuple[str, tu
 
 def classify(text: str) -> Classification:
     """Classify a (redacted) complaint into category and root cause."""
-    norm = normalize(text)
+    return _classify_normalized(normalize(text))
+
+
+@lru_cache(maxsize=8192)
+def _classify_normalized(norm: str) -> Classification:
+    """Pure and deterministic, so repeated/copy-pasted complaints hit the cache."""
     scored: list[tuple[float, str, tuple[str, ...]]] = []
     for category in CATEGORIES:
         cat_hits = matched_terms(norm, category.terms)
@@ -57,7 +65,7 @@ def classify(text: str) -> Classification:
     return Classification(top_code, rc_code, round(top_score / total, 3), top_terms, rc_terms)
 
 
-def evaluate(pairs: Iterable[tuple[str, str]]) -> dict[str, object]:
+def evaluate(pairs: Iterable[tuple[str, str]]) -> dict[str, Any]:
     """Per-class and macro-averaged precision/recall/F1 for (truth, predicted)."""
     tp: Counter[str] = Counter()
     fp: Counter[str] = Counter()
@@ -74,17 +82,19 @@ def evaluate(pairs: Iterable[tuple[str, str]]) -> dict[str, object]:
             fp[pred] += 1
             fn[truth] += 1
 
-    per_class = []
+    per_class: list[dict[str, Any]] = []
+    f1_scores: list[float] = []
     for code in sorted(support):
         p_den, r_den = tp[code] + fp[code], tp[code] + fn[code]
         precision = tp[code] / p_den if p_den else 0.0
         recall = tp[code] / r_den if r_den else 0.0
         f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        f1_scores.append(round(f1, 3))
         per_class.append(
             {"category": code, "precision": round(precision, 3), "recall": round(recall, 3),
              "f1": round(f1, 3), "support": support[code]}
         )
-    macro_f1 = sum(c["f1"] for c in per_class) / len(per_class) if per_class else 0.0
+    macro_f1 = sum(f1_scores) / len(f1_scores) if f1_scores else 0.0
     return {
         "samples": total,
         "accuracy": round(correct / total, 3) if total else 0.0,

@@ -234,8 +234,23 @@ def term_matcher(term: str) -> re.Pattern[str]:
     return re.compile(re.escape(term))
 
 
+@cache
+def any_term_matcher(terms: tuple[str, ...]) -> re.Pattern[str] | None:
+    """One combined pattern per term list: a fast gate before per-term checks."""
+    if not terms:
+        return None
+    return re.compile("|".join(term_matcher(t).pattern for t in terms))
+
+
 def matched_terms(normalized_text: str, terms: tuple[str, ...]) -> list[str]:
-    """Return taxonomy terms present in already-normalised text."""
+    """Return taxonomy terms present in already-normalised text.
+
+    Most term lists do not match a given complaint, so a single combined
+    search rejects them before the per-term loop (identical results).
+    """
+    gate = any_term_matcher(terms)
+    if gate is None or not gate.search(normalized_text):
+        return []
     return [t for t in terms if term_matcher(t).search(normalized_text)]
 
 

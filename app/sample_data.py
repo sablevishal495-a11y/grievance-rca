@@ -220,7 +220,7 @@ def _outcome(
 
 def generate(seed: int = 42) -> list[RawGrievance]:
     """Build the synthetic dataset (deterministic for a given seed)."""
-    rng = random.Random(seed)
+    rng = random.Random(seed)  # nosec B311 (synthetic demo data only)
     start = AS_OF - timedelta(weeks=WEEKS) + timedelta(days=1)
     out: list[RawGrievance] = []
     background_keys = list(TEMPLATES)

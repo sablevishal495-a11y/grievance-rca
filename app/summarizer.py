@@ -142,7 +142,7 @@ class Summarizer:
                 # skipped: each model has separate capacity. Other errors
                 # (bad key, bad request) are not retried.
                 if getattr(exc, "code", None) in RETRYABLE_CODES:
-                    logger.warning("Gemini model %s returned %s; trying fallback", model, exc.code)
+                    logger.warning("Gemini model %s returned %s; trying fallback", model, getattr(exc, "code", None))
                     last_error = exc
                     continue
                 raise
@@ -154,7 +154,7 @@ class Summarizer:
             raise LookupError("No Gemini model configured")
         if not response.text:
             raise ValueError("Gemini returned an empty response")
-        data = json.loads(response.text)
+        data: dict[str, Any] = json.loads(response.text)
         required = {"summary_en", "summary_hi", "evidence", "recommended_action", "caveats"}
         if not required.issubset(data):
             raise ValueError("Gemini response missing fields")

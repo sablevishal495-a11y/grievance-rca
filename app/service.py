@@ -32,6 +32,30 @@ class NotFoundError(LookupError):
     """Raised when a cluster or intervention id does not exist."""
 
 
+class CapacityError(RuntimeError):
+    """Raised when a write would exceed a configured storage limit."""
+
+
+def _ratio(numerator: int, denominator: int) -> float:
+    return round(numerator / denominator, 3) if denominator else 0.0
+
+
+def _block_row(district: str, block: str, items: list[Grievance], top: Cluster | None,
+               alert: bool) -> dict[str, Any]:
+    lat, lon = coordinates(district, block) or (0.0, 0.0)
+    rc = root_cause(top.category, top.root_cause) if top else None
+    return {
+        "district": district, "block": block, "lat": lat, "lon": lon,
+        "count": len(items),
+        "repeat_rate": _ratio(sum(g.is_repeat for g in items), len(items)),
+        "top_cluster_id": top.id if top else None,
+        "top_cluster_score": top.score if top else 0.0,
+        "top_root_cause_en": rc.label_en if rc else None,
+        "top_root_cause_hi": rc.label_hi if rc else None,
+        "alert": alert,
+    }
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -48,6 +72,7 @@ class GrievanceService:
         self._redactions: Counter[str] = Counter()
         self._analysis: Analysis = analyze([], window_days=1, threshold=1, min_cluster_size=1)
         self._version = 0
+        self._metrics_cache: tuple[int, dict[str, Any]] | None = None
 
     # ------------------------------------------------------------------ data
     @property
@@ -66,8 +91,11 @@ class GrievanceService:
     def ingest(self, items: Iterable[RawGrievance]) -> dict[str, Any]:
         """Redact, classify and add grievances, then refresh analytics."""
         added: Counter[str] = Counter()
+        batch = list(items)
         with self._lock:
-            for item in items:
+            if len(self._records) + len(batch) > self.settings.max_records:
+                raise CapacityError(f"record limit of {self.settings.max_records} would be exceeded")
+            for item in batch:
                 record, redactions = build_record(
                     record_id=f"G{len(self._records) + 1:06d}",
                     text=item.text,
@@ -125,37 +153,46 @@ class GrievanceService:
             records = self._records_for(department, district)
             clusters = self._clusters_for(department, district)
             alerts = self.alerts(department, district)
-        total = len(records)
-        closed = [g for g in records if g.closed_at is not None]
-        as_of = self._analysis.as_of
-        weekly_total = [0] * len(self._analysis.weeks)
-        weekly_repeat = [0] * len(self._analysis.weeks)
-        index = {w: i for i, w in enumerate(self._analysis.weeks)}
-        for g in records:
-            wi = index[week_start(g.created_at)]
-            weekly_total[wi] += 1
-            weekly_repeat[wi] += g.is_repeat
         detect_days = [int(a["days_to_detect"]) for a in alerts]
         return {
-            "as_of": as_of.isoformat(),
-            "total": total,
-            "open": total - len(closed),
-            "repeat_rate": round(sum(g.is_repeat for g in records) / total, 3) if total else 0.0,
-            "reopen_rate": round(sum(g.reopened for g in closed) / len(closed), 3) if closed else 0.0,
-            "closure_without_fix_rate": round(
-                sum(g.repeated_after_closure for g in closed) / len(closed), 3) if closed else 0.0,
-            "sla_breach_rate": round(sum(g.breached_sla(as_of) for g in records) / total, 3) if total else 0.0,
+            "as_of": self._analysis.as_of.isoformat(),
+            **self._quality_rates(records),
             "clusters": len(clusters),
             "active_alerts": len(alerts),
             "median_days_to_detect": statistics.median(detect_days) if detect_days else None,
             "languages": dict(Counter(g.language for g in records)),
             "redactions": dict(self._redactions),
-            "weeks": [w.isoformat() for w in self._analysis.weeks],
-            "weekly_total": weekly_total,
-            "weekly_repeat_rate": [round(r / t, 3) if t else 0.0
-                                   for r, t in zip(weekly_repeat, weekly_total, strict=True)],
+            **self._weekly_series(records),
             "classification_macro_f1": self.classification_metrics()["macro_f1"],
             **self.governance_metrics(),
+        }
+
+    def _quality_rates(self, records: list[Grievance]) -> dict[str, Any]:
+        """Headline resolution-quality rates for a set of grievances."""
+        closed = [g for g in records if g.closed_at is not None]
+        as_of = self._analysis.as_of
+        return {
+            "total": len(records),
+            "open": len(records) - len(closed),
+            "repeat_rate": _ratio(sum(g.is_repeat for g in records), len(records)),
+            "reopen_rate": _ratio(sum(g.reopened for g in closed), len(closed)),
+            "closure_without_fix_rate": _ratio(sum(g.repeated_after_closure for g in closed), len(closed)),
+            "sla_breach_rate": _ratio(sum(g.breached_sla(as_of) for g in records), len(records)),
+        }
+
+    def _weekly_series(self, records: list[Grievance]) -> dict[str, Any]:
+        """Weekly complaint counts and repeat rate (the repeat-rate success measure)."""
+        weeks = self._analysis.weeks
+        index = {w: i for i, w in enumerate(weeks)}
+        totals, repeats = [0] * len(weeks), [0] * len(weeks)
+        for g in records:
+            wi = index[week_start(g.created_at)]
+            totals[wi] += 1
+            repeats[wi] += g.is_repeat
+        return {
+            "weeks": [w.isoformat() for w in weeks],
+            "weekly_total": totals,
+            "weekly_repeat_rate": [_ratio(r, t) for r, t in zip(repeats, totals, strict=True)],
         }
 
     def clusters(self, department: str | None = None, district: str | None = None,
@@ -218,29 +255,18 @@ class GrievanceService:
         per_block: dict[tuple[str, str], list[Grievance]] = {}
         for g in records:
             per_block.setdefault((g.district, g.block), []).append(g)
-        top_score: dict[tuple[str, str], Cluster] = {}
+        top_cluster: dict[tuple[str, str], Cluster] = {}
         for c in clusters:
             key = (c.district, c.block)
-            if key not in top_score or c.score > top_score[key].score:
-                top_score[key] = c
+            if key not in top_cluster or c.score > top_cluster[key].score:
+                top_cluster[key] = c
         alert_blocks = {(a["district"], a["block"]) for a in self.alerts(department)}
-        out = []
-        for district, blocks in DISTRICTS.items():
-            for block in blocks:
-                items = per_block.get((district, block), [])
-                lat, lon = coordinates(district, block) or (0.0, 0.0)
-                top = top_score.get((district, block))
-                out.append({
-                    "district": district, "block": block, "lat": lat, "lon": lon,
-                    "count": len(items),
-                    "repeat_rate": round(sum(g.is_repeat for g in items) / len(items), 3) if items else 0.0,
-                    "top_cluster_id": top.id if top else None,
-                    "top_cluster_score": top.score if top else 0.0,
-                    "top_root_cause_en": root_cause(top.category, top.root_cause).label_en if top else None,
-                    "top_root_cause_hi": root_cause(top.category, top.root_cause).label_hi if top else None,
-                    "alert": (district, block) in alert_blocks,
-                })
-        return out
+        return [
+            _block_row(district, block, per_block.get((district, block), []),
+                       top_cluster.get((district, block)), (district, block) in alert_blocks)
+            for district, blocks in DISTRICTS.items()
+            for block in blocks
+        ]
 
     # ------------------------------------------------------- classification
     def classify_text(self, text: str, district: str | None, block: str | None) -> dict[str, Any]:
@@ -277,9 +303,12 @@ class GrievanceService:
         }
 
     def classification_metrics(self) -> dict[str, Any]:
+        """F1 report on labelled history; cached until the data changes."""
         with self._lock:
-            pairs = [(g.label, g.predicted) for g in self._records if g.label]
-        return evaluate(pairs)
+            if self._metrics_cache is None or self._metrics_cache[0] != self._version:
+                pairs = [(g.label, g.predicted) for g in self._records if g.label]
+                self._metrics_cache = (self._version, evaluate(pairs))
+            return self._metrics_cache[1]
 
     # ------------------------------------------------- officer feedback loop
     def add_review(self, cluster_id: str, decision: str, corrected_root_cause: str | None,
@@ -290,8 +319,9 @@ class GrievanceService:
                 valid = {rc.code for rc in CATEGORY_BY_CODE[cluster.category].root_causes}
                 if corrected_root_cause not in valid:
                     raise ValueError("corrected_root_cause is not valid for this category")
-            review = {
-                "id": uuid.uuid4().hex[:12],
+            review_id = uuid.uuid4().hex[:12]
+            review: dict[str, Any] = {
+                "id": review_id,
                 "cluster_id": cluster_id,
                 "decision": decision,
                 "corrected_root_cause": corrected_root_cause,
@@ -299,7 +329,8 @@ class GrievanceService:
                 "note": redact(note)[0],
                 "created_at": _now(),
             }
-            self.repo.add(REVIEWS, review["id"], review)
+            self._check_capacity(REVIEWS)
+            self.repo.add(REVIEWS, review_id, review)
             # Feedback loop: an officer correction relabels the cluster's records.
             relabelled = 0
             if decision == "reject" and corrected_root_cause:
@@ -319,8 +350,9 @@ class GrievanceService:
                          start_date: date, due_date: date) -> dict[str, Any]:
         with self._lock:
             cluster = self._get_cluster(cluster_id)
-            doc = {
-                "id": uuid.uuid4().hex[:12],
+            doc_id = uuid.uuid4().hex[:12]
+            doc: dict[str, Any] = {
+                "id": doc_id,
                 "cluster_id": cluster_id,
                 "district": cluster.district,
                 "block": cluster.block,
@@ -334,7 +366,8 @@ class GrievanceService:
                 "history": [{"status": "planned", "at": _now(), "note": ""}],
                 "created_at": _now(),
             }
-            self.repo.add(INTERVENTIONS, doc["id"], doc)
+            self._check_capacity(INTERVENTIONS)
+            self.repo.add(INTERVENTIONS, doc_id, doc)
         self.audit.record("intervention_created", subject=cluster_id, actor=owner_role,
                           source="officer", output_payload=doc)
         return self._with_impact(doc)
@@ -382,6 +415,10 @@ class GrievanceService:
                 "after_window_days": after_days,
             },
         }
+
+    def _check_capacity(self, collection: str) -> None:
+        if len(self.repo.list(collection)) >= self.settings.max_officer_docs:
+            raise CapacityError(f"{collection} limit of {self.settings.max_officer_docs} reached")
 
     def governance_metrics(self) -> dict[str, Any]:
         reviews = self.repo.list(REVIEWS)

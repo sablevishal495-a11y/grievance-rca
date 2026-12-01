@@ -51,3 +51,16 @@ def test_evaluate_computes_macro_f1():
 
 def test_evaluate_empty():
     assert evaluate([])["macro_f1"] == 0.0
+
+
+def test_gate_matches_per_term_results():
+    """The combined-regex fast path must return exactly the per-term matches."""
+    from app.sample_data import generate
+    from app.taxonomy import term_matcher
+    from app.textproc import normalize
+
+    for raw in generate()[:300]:
+        text = normalize(raw.text)
+        for category in CATEGORIES:
+            for terms in (category.terms, *(rc.terms for rc in category.root_causes)):
+                assert matched_terms(text, terms) == [t for t in terms if term_matcher(t).search(text)]

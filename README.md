@@ -22,7 +22,7 @@
 | Explainable summaries | **Google Gemini** writes an English + Hindi summary from aggregate statistics and redacted samples only. Output is re-redacted. If Gemini is unavailable, a deterministic template summary is used | `app/summarizer.py` |
 | Officer feedback loop | Officers accept, reject or correct a root cause. A correction relabels the cluster's records and re-runs the analysis. Acceptance rate is tracked | `POST /api/reviews` |
 | Intervention tracking | Plan → in progress → done, with automatic before-vs-after impact (complaints per week and repeat rate, 4 weeks each side) | `/api/interventions` |
-| Speech-to-text only where consented | Out of scope for this build. Text input only, which keeps the data footprint small | — |
+| Speech-to-text only where consented | No STT engine is bundled. Ingest records carry `source` (`typed` or `speech_transcript`), and a transcript is **rejected unless `speech_consent` is true** | `app/schemas.py` |
 
 ### Success measures (all computed live)
 
@@ -67,13 +67,22 @@ CM Helpline export (de-identified) ─► POST /api/grievances
 
 ### Security
 
-CSP, HSTS, X-Frame-Options DENY, nosniff, Referrer-Policy and Permissions-Policy are set on every response. Write requests are rate-limited per client and request bodies are size-capped. The container runs as a non-root user. No secrets are kept in code; everything comes from environment variables or Secret Manager.
+CSP, HSTS, X-Frame-Options DENY, nosniff, Referrer-Policy and Permissions-Policy are set on every response. Only the Swagger page (`/docs`) gets a relaxed CSP so its CDN bundle can load. Bulk ingest needs a bearer token, checked with a constant-time comparison. Stored records, reviews and interventions are capped in size. Write requests are rate-limited per client and request bodies are size-capped. The container runs as a non-root user. No secrets are kept in code; everything comes from environment variables or Secret Manager.
 
 ### Accessibility
 
 Built to WCAG 2.1 AA: skip link, landmarks and section navigation, labelled form controls, `aria-live` status messages, a native `<dialog>` that returns focus when closed, visible focus ring, table alternatives for every chart, keyboard-operable map, `lang` switching between English and हिंदी, `prefers-color-scheme` and `prefers-reduced-motion` support.
 
 ---
+
+## Performance (measured)
+
+| Dataset | Ingest + full analysis | Peak memory | API p50 latency |
+|---|---|---|---|
+| 1,072 records (demo) | 0.76 s | 6 MB | 5–7 ms |
+| 10,720 records (10×) | 2.9 s | 56 MB | 5–19 ms |
+
+Repeat detection is O(n·w): it compares only within the same block and category, over a 30-day window. Each taxonomy term list has one combined regex that rejects non-matching categories in a single pass. Classification results and F1 reports are cached and recomputed only when the data changes. A stress test of 400 mixed concurrent requests on 16 threads gave 0 errors and an intact audit chain.
 
 ## Run locally
 
@@ -88,8 +97,11 @@ uvicorn app.main:app --reload --port 8080
 Tests, lint and coverage:
 
 ```bash
-pytest --cov=app        # 52 tests, ~97% coverage
+pytest --cov=app                               # 63 tests, ~97% coverage
 ruff check app tests
+mypy app --strict --ignore-missing-imports     # 0 errors
+bandit -r app -q                               # 0 issues
+pip-audit -r requirements.txt                  # 0 known vulnerabilities
 ```
 
 ### Configuration (environment variables)
@@ -104,6 +116,8 @@ ruff check app tests
 | `SHADOW_MODE` | true | Show the shadow-mode banner. Recommendations are not routed |
 | `SEED_SAMPLE_DATA` | true | Load the synthetic demo dataset at start-up |
 | `RATE_LIMIT_PER_MINUTE` | 60 | Write requests per client per minute |
+| `INGEST_TOKEN` | – | Bearer token for `POST /api/grievances`. Bulk ingest is **disabled** if this is unset |
+| `MAX_RECORDS` / `MAX_OFFICER_DOCS` | 50,000 / 2,000 | Memory caps. A request that would exceed them gets HTTP 507 |
 
 ## Deploy to Vercel (free, no card)
 
@@ -142,7 +156,7 @@ The demo uses a **synthetic, de-identified** dataset: 5 pilot districts (Bhopal,
 | POST | `/api/clusters/{id}/summary` | Explainable Gemini/template summary (audited) |
 | GET | `/api/alerts` · `/api/map` | Emerging alerts, block-level map data |
 | POST | `/api/classify` | Redact, classify and find likely repeats for one complaint |
-| POST | `/api/grievances` | Ingest de-identified records (max 2,000 per call) |
+| POST | `/api/grievances` | Ingest de-identified records (max 2,000 per call; needs `Authorization: Bearer $INGEST_TOKEN`) |
 | GET/POST | `/api/reviews` | Officer root-cause feedback |
 | GET/POST/PATCH | `/api/interventions` | Track interventions and their impact |
 | GET | `/api/metrics/classification` · `/api/audit` | F1 report, audit chain |

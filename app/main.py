@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import logging
 import os
 from collections.abc import AsyncIterator
@@ -9,7 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path as FilePath
 from typing import Annotated, Any
 
-from fastapi import FastAPI, Path, Query, Request
+from fastapi import FastAPI, Header, HTTPException, Path, Query, Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -27,7 +28,7 @@ from .schemas import (
     ReviewIn,
 )
 from .security import SecurityMiddleware
-from .service import GrievanceService, NotFoundError
+from .service import CapacityError, GrievanceService, NotFoundError
 from .summarizer import Summarizer
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(message)s")
@@ -68,6 +69,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(NotFoundError)
     async def _not_found(_: Request, exc: NotFoundError) -> JSONResponse:
         return JSONResponse({"detail": f"Not found: {exc}"}, status_code=404)
+
+    @app.exception_handler(CapacityError)
+    async def _capacity(_: Request, exc: CapacityError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=507)
 
     @app.exception_handler(ValueError)
     async def _bad_value(_: Request, exc: ValueError) -> JSONResponse:
@@ -122,7 +127,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return service.classify_text(body.text, body.district, body.block)
 
     @app.post("/api/grievances", status_code=201)
-    def ingest(body: IngestRequest) -> dict[str, Any]:
+    def ingest(body: IngestRequest,
+               authorization: Annotated[str | None, Header(max_length=200)] = None) -> dict[str, Any]:
+        """Bulk ingest of de-identified records; requires the INGEST_TOKEN bearer token."""
+        expected = settings.ingest_token
+        supplied = (authorization or "").removeprefix("Bearer ").strip()
+        if not expected:
+            raise HTTPException(status_code=403, detail="Bulk ingest is disabled on this deployment")
+        if not hmac.compare_digest(supplied.encode(), expected.encode()):
+            raise HTTPException(status_code=401, detail="Invalid ingest token")
         return service.ingest(
             RawGrievance(g.text, g.district, g.block, g.created_at, g.closed_at, g.status,
                          g.reopened, g.citizen_ref, g.satisfaction, g.category)

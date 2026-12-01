@@ -45,6 +45,9 @@ class Settings:
     repeat_window_days: int = 30
     near_duplicate_threshold: float = 0.5
     min_cluster_size: int = 5
+    ingest_token: str | None = None
+    max_records: int = 50_000
+    max_officer_docs: int = 2_000
 
     @property
     def gemini_enabled(self) -> bool:
@@ -69,4 +72,8 @@ def get_settings() -> Settings:
         hash_salt=os.getenv("HASH_SALT") or secrets.token_hex(16),
         rate_limit_per_minute=_env_int("RATE_LIMIT_PER_MINUTE", 60, 1, 10_000),
         max_body_bytes=_env_int("MAX_BODY_BYTES", 1_000_000, 1_024, 10_000_000),
+        # Bulk ingest is disabled unless a token is configured (Secret Manager / Vercel secret).
+        ingest_token=os.getenv("INGEST_TOKEN") or None,
+        max_records=_env_int("MAX_RECORDS", 50_000, 1_000, 1_000_000),
+        max_officer_docs=_env_int("MAX_OFFICER_DOCS", 2_000, 10, 100_000),
     )
