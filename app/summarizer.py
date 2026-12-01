@@ -145,7 +145,7 @@ class Summarizer:
 
     def _generate(self, prompt: str, config: Any) -> str:
         """Try each candidate model; skip retired (404), rate-limited or overloaded ones."""
-        import httpx
+        import httpx2  # google-genai's own HTTP transport (a dependency of the SDK)
         from google.genai import errors
 
         last_error: Exception | None = None
@@ -157,7 +157,7 @@ class Summarizer:
                     raise GeminiUnavailableError(_describe_error(exc)) from exc
                 logger.warning("Gemini model %s returned %s; trying fallback", model, exc.code)
                 last_error = exc
-            except httpx.HTTPError as exc:  # timeout or network failure: try the next model
+            except httpx2.HTTPError as exc:  # timeout or network failure: try the next model
                 logger.warning("Gemini model %s unreachable (%s); trying fallback", model, type(exc).__name__)
                 last_error = exc
             except (ValueError, RuntimeError) as exc:

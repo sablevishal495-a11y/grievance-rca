@@ -1,7 +1,7 @@
 import json
 from types import SimpleNamespace
 
-import httpx
+import httpx2
 import pytest
 from google.genai import errors
 
@@ -84,7 +84,7 @@ def test_non_retryable_error_stops_and_is_not_cached():
     assert len(models.seen) == 2  # one model per attempt, retried on the next request (not cached)
 
 
-@pytest.mark.parametrize("failure", [api_error(404), api_error(429), api_error(503), httpx.ReadTimeout("slow")])
+@pytest.mark.parametrize("failure", [api_error(404), api_error(429), api_error(503), httpx2.ReadTimeout("slow")])
 def test_retryable_failure_moves_to_next_model(failure):
     models = FakeModels({"old-model": failure})
     summarizer = make(models, gemini_model="old-model")
