@@ -98,7 +98,7 @@ ruff check app tests
 |---|---|---|
 | `GEMINI_API_KEY` | – | Turns on Gemini summaries (AI Studio key) |
 | `USE_VERTEX_AI` + `GOOGLE_CLOUD_PROJECT` | false | Use Gemini through Vertex AI with the service account instead of a key |
-| `GEMINI_MODEL` | `gemini-2.5-flash` | Model id |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Model id. If it returns 404, the app tries `gemini-3.6-flash`, then `gemini-3.5-flash-lite` |
 | `FIRESTORE_ENABLED` | false | Persist reviews and interventions to Firestore |
 | `HASH_SALT` | random per process | Secret salt for complainant hashing. Set it from Secret Manager |
 | `SHADOW_MODE` | true | Show the shadow-mode banner. Recommendations are not routed |

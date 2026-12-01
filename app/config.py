@@ -34,7 +34,7 @@ class Settings:
     shadow_mode: bool = True
     seed_sample_data: bool = True
     gemini_api_key: str | None = None
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.8-flash"
     use_vertex_ai: bool = False
     gcp_project: str | None = None
     gcp_location: str = "asia-south1"
@@ -59,7 +59,7 @@ def get_settings() -> Settings:
         shadow_mode=_env_bool("SHADOW_MODE", True),
         seed_sample_data=_env_bool("SEED_SAMPLE_DATA", True),
         gemini_api_key=os.getenv("GEMINI_API_KEY") or None,
-        gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.8-flash"),
         use_vertex_ai=_env_bool("USE_VERTEX_AI", False),
         gcp_project=os.getenv("GOOGLE_CLOUD_PROJECT") or None,
         gcp_location=os.getenv("GOOGLE_CLOUD_LOCATION", "asia-south1"),

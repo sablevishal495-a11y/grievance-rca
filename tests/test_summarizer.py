@@ -82,3 +82,43 @@ def test_empty_gemini_response_falls_back():
         models=SimpleNamespace(generate_content=lambda **_: SimpleNamespace(text=None)))
     result = summarizer.summarize(CLUSTER, [], "k4")
     assert result["source"] == "template" and "empty response" in result["fallback_reason"]
+
+
+class RetiredThenOkModels:
+    """First model returns 404 (retired); any other model answers."""
+
+    def __init__(self, payload, retired):
+        self.payload, self.retired, self.seen = payload, retired, []
+
+    def generate_content(self, *, model, **_):
+        self.seen.append(model)
+        if model in self.retired:
+            error = RuntimeError("not found")
+            error.code = 404
+            raise error
+        return SimpleNamespace(text=json.dumps(self.payload))
+
+
+PAYLOAD = {"summary_en": "ok", "summary_hi": "ठीक", "evidence": ["e"], "recommended_action": "a", "caveats": "c"}
+
+
+def test_retired_model_falls_back_to_next_stable_model():
+    settings = Settings(gemini_api_key="k", gemini_model="old-model", hash_salt="s")
+    summarizer = Summarizer(settings)
+    models = RetiredThenOkModels(PAYLOAD, retired={"old-model"})
+    summarizer._client = SimpleNamespace(models=models)
+    result = summarizer.summarize(CLUSTER, [], "k5")
+    assert result["source"] == "gemini" and result["model"] == "gemini-3.8-flash"
+    assert models.seen == ["old-model", "gemini-3.8-flash"]
+    summarizer.summarize(CLUSTER, [], "k6")
+    assert models.seen[-1] == "gemini-3.8-flash"  # remembers the working model
+
+
+def test_all_models_retired_reports_reason():
+    from app.summarizer import FALLBACK_MODELS
+
+    settings = Settings(gemini_api_key="k", gemini_model="old-model", hash_salt="s")
+    summarizer = Summarizer(settings)
+    summarizer._client = SimpleNamespace(models=RetiredThenOkModels(PAYLOAD, {"old-model", *FALLBACK_MODELS}))
+    result = summarizer.summarize(CLUSTER, [], "k7")
+    assert result["source"] == "template" and result["fallback_reason"].startswith("LookupError")

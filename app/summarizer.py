@@ -33,6 +33,9 @@ SYSTEM_INSTRUCTION = (
     "\"recommended_action\": str, \"caveats\": str}."
 )
 
+# Stable Gemini models tried in order if the configured one returns 404.
+FALLBACK_MODELS = ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
+
 DISCLAIMER = (
     "Decision support only. No automated action is taken against complainants or officers; "
     "an authorised officer must review before acting."
@@ -85,10 +88,13 @@ class Summarizer:
         self._cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._cache_size = cache_size
         self._lock = threading.Lock()
+        self._active_model: str | None = None  # last model that answered successfully
 
     @property
     def model_name(self) -> str:
-        return self._settings.gemini_model if self._settings.gemini_enabled else "template-v1"
+        if not self._settings.gemini_enabled:
+            return "template-v1"
+        return self._active_model or self._settings.gemini_model
 
     def _get_client(self) -> Any:
         if self._client is None:
@@ -112,19 +118,28 @@ class Summarizer:
             "Cluster statistics (JSON):\n" + json.dumps(facts, ensure_ascii=False) +
             "\n\nRedacted sample complaints:\n" + "\n".join(f"- {s}" for s in samples[:5])
         )
-        response = self._get_client().models.generate_content(
-            model=self._settings.gemini_model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_INSTRUCTION,
-                temperature=0.2,
-                max_output_tokens=2048,
-                response_mime_type="application/json",
-                # Thinking tokens count against max_output_tokens on 2.5 models
-                # and can truncate the JSON; this task needs no deliberation.
-                thinking_config=types.ThinkingConfig(thinking_budget=0),
-            ),
+        config = types.GenerateContentConfig(
+            system_instruction=SYSTEM_INSTRUCTION,
+            temperature=0.2,
+            # Generous limit: on thinking models, reasoning tokens share this
+            # budget and must not truncate the JSON answer.
+            max_output_tokens=8192,
+            response_mime_type="application/json",
         )
+        response = None
+        for model in self._candidate_models():
+            try:
+                response = self._get_client().models.generate_content(
+                    model=model, contents=prompt, config=config)
+            except Exception as exc:
+                if getattr(exc, "code", None) == 404:  # model retired/unavailable: try the next one
+                    logger.warning("Gemini model %s unavailable; trying fallback", model)
+                    continue
+                raise
+            self._active_model = model
+            break
+        if response is None:
+            raise LookupError("No configured Gemini model is available (404)")
         if not response.text:
             raise ValueError("Gemini returned an empty response")
         data = json.loads(response.text)
@@ -132,6 +147,11 @@ class Summarizer:
         if not required.issubset(data):
             raise ValueError("Gemini response missing fields")
         return data
+
+    def _candidate_models(self) -> list[str]:
+        """Configured model first, then stable fallbacks (model IDs get retired)."""
+        ordered = [self._active_model, self._settings.gemini_model, *FALLBACK_MODELS]
+        return list(dict.fromkeys(m for m in ordered if m))
 
     @staticmethod
     def _sanitize(value: Any) -> Any:
@@ -156,7 +176,7 @@ class Summarizer:
                 result = {**result, **{k: self._sanitize(v) for k, v in generated.items()
                                        if k in {"summary_en", "summary_hi", "evidence",
                                                 "recommended_action", "caveats"}}}
-                source, model = "gemini", self._settings.gemini_model
+                source, model = "gemini", self.model_name
             except Exception as exc:  # noqa: BLE001 - any model failure falls back safely
                 logger.exception("Gemini summary failed; using template fallback")
                 fallback_reason = _describe_error(exc)
