@@ -243,3 +243,20 @@ def test_client_key_trusts_vercel_header_only_on_vercel(monkeypatch):
     assert client_key(request) == "10.0.0.1"  # spoofable header ignored off-Vercel
     monkeypatch.setenv("VERCEL", "1")
     assert client_key(request) == "1.2.3.4"
+
+
+def test_unexpected_errors_return_safe_json(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    app = create_app(Settings(hash_salt="s", seed_sample_data=False))
+
+    def boom(*_args, **_kwargs):
+        raise KeyError("secret internal detail")
+
+    monkeypatch.setattr(app.state.service, "overview", boom)
+    with TestClient(app, raise_server_exceptions=False) as c:
+        response = c.get("/api/overview")
+    assert response.status_code == 500
+    body = response.json()
+    assert body["error_type"] == "KeyError" and len(body["error_id"]) == 12
+    assert "secret" not in response.text

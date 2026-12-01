@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import logging
 import os
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path as FilePath
@@ -33,6 +34,7 @@ from .service import GrievanceService
 from .summarizer import Summarizer
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(message)s")
+logger = logging.getLogger(__name__)
 STATIC_DIR = FilePath(__file__).resolve().parent.parent / "static"
 
 Department = Annotated[str | None, Query(max_length=80)]
@@ -78,6 +80,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(ValueError)
     async def _bad_value(_: Request, exc: ValueError) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=422)
+
+    @app.exception_handler(Exception)
+    async def _unexpected(request: Request, exc: Exception) -> JSONResponse:
+        """Last-resort handler: log the traceback with an id; never leak messages or stack traces."""
+        error_id = uuid.uuid4().hex[:12]
+        logger.error("Unhandled error %s on %s %s", error_id, request.method, request.url.path, exc_info=exc)
+        return JSONResponse(
+            {"detail": "Internal server error", "error_id": error_id, "error_type": type(exc).__name__},
+            status_code=500,
+        )
 
     # ------------------------------------------------------------- health
     @app.get("/healthz", include_in_schema=False)
