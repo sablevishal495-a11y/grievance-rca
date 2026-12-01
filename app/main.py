@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__
 from .audit import AuditLog
 from .config import Settings, get_settings
+from .errors import CapacityError, NotFoundError
 from .repository import create_repository
 from .sample_data import RawGrievance, generate
 from .schemas import (
@@ -28,7 +29,7 @@ from .schemas import (
     ReviewIn,
 )
 from .security import SecurityMiddleware
-from .service import CapacityError, GrievanceService, NotFoundError
+from .service import GrievanceService
 from .summarizer import Summarizer
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(message)s")

@@ -38,6 +38,18 @@ FALLBACK_MODELS = ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lit
 RETRYABLE_CODES = frozenset({404, 429, 500, 503})
 GEMINI_TIMEOUT_MS = 15_000
 
+SUMMARY_FIELDS = frozenset({"summary_en", "summary_hi", "evidence", "recommended_action", "caveats"})
+SUMMARY_FACTS = (
+    "district", "block", "category_label_en", "root_cause_label_en", "count", "unique_complainants",
+    "repeat_count", "repeated_after_closure", "sla_days", "median_resolution_days", "rates", "score",
+    "recommended_intervention_en", "weekly",
+)
+
+
+class GeminiUnavailableError(RuntimeError):
+    """Gemini could not produce a valid summary; the template fallback is used."""
+
+
 DISCLAIMER = (
     "Decision support only. No automated action is taken against complainants or officers; "
     "an authorised officer must review before acting."
@@ -113,12 +125,10 @@ class Summarizer:
         return self._client
 
     def _call_gemini(self, cluster: dict[str, Any], samples: list[str]) -> dict[str, Any]:
+        """Ask Gemini for a summary; raises GeminiUnavailableError on any failure."""
         from google.genai import types
 
-        facts = {k: cluster[k] for k in (
-            "district", "block", "category_label_en", "root_cause_label_en", "count",
-            "unique_complainants", "repeat_count", "repeated_after_closure", "sla_days",
-            "median_resolution_days", "rates", "score", "recommended_intervention_en", "weekly")}
+        facts = {k: cluster[k] for k in SUMMARY_FACTS}
         prompt = (
             "Cluster statistics (JSON):\n" + json.dumps(facts, ensure_ascii=False) +
             "\n\nRedacted sample complaints:\n" + "\n".join(f"- {s}" for s in samples[:5])
@@ -131,79 +141,94 @@ class Summarizer:
             max_output_tokens=8192,
             response_mime_type="application/json",
         )
-        response = None
+        return _parse_summary(self._generate(prompt, config))
+
+    def _generate(self, prompt: str, config: Any) -> str:
+        """Try each candidate model; skip retired (404), rate-limited or overloaded ones."""
+        import httpx
+        from google.genai import errors
+
         last_error: Exception | None = None
         for model in self._candidate_models():
             try:
-                response = self._get_client().models.generate_content(
-                    model=model, contents=prompt, config=config)
-            except Exception as exc:
-                # Retired (404) or overloaded/rate-limited (429/5xx) models are
-                # skipped: each model has separate capacity. Other errors
-                # (bad key, bad request) are not retried.
-                if getattr(exc, "code", None) in RETRYABLE_CODES:
-                    logger.warning("Gemini model %s returned %s; trying fallback", model, getattr(exc, "code", None))
-                    last_error = exc
-                    continue
-                raise
-            self._active_model = model
-            break
-        if response is None:
-            if last_error is not None:
-                raise last_error
-            raise LookupError("No Gemini model configured")
-        if not response.text:
-            raise ValueError("Gemini returned an empty response")
-        data: dict[str, Any] = json.loads(response.text)
-        required = {"summary_en", "summary_hi", "evidence", "recommended_action", "caveats"}
-        if not required.issubset(data):
-            raise ValueError("Gemini response missing fields")
-        return data
+                response = self._get_client().models.generate_content(model=model, contents=prompt, config=config)
+            except errors.APIError as exc:
+                if exc.code not in RETRYABLE_CODES:  # bad key / bad request: no point retrying
+                    raise GeminiUnavailableError(_describe_error(exc)) from exc
+                logger.warning("Gemini model %s returned %s; trying fallback", model, exc.code)
+                last_error = exc
+            except httpx.HTTPError as exc:  # timeout or network failure: try the next model
+                logger.warning("Gemini model %s unreachable (%s); trying fallback", model, type(exc).__name__)
+                last_error = exc
+            else:
+                self._active_model = model
+                if not response.text:
+                    raise GeminiUnavailableError("empty response")
+                return str(response.text)
+        reason = _describe_error(last_error) if last_error else "no model configured"
+        raise GeminiUnavailableError(reason) from last_error
 
     def _candidate_models(self) -> list[str]:
         """Configured model first, then stable fallbacks (model IDs get retired)."""
         ordered = [self._active_model, self._settings.gemini_model, *FALLBACK_MODELS]
         return list(dict.fromkeys(m for m in ordered if m))
 
-    @staticmethod
-    def _sanitize(value: Any) -> Any:
-        if isinstance(value, str):
-            return redact(value)[0][:1500]
-        if isinstance(value, list):
-            return [Summarizer._sanitize(v) for v in value[:8]]
-        return value
-
     def summarize(self, cluster: dict[str, Any], samples: list[str], cache_key: str) -> dict[str, Any]:
         """Return a summary dict with ``source`` = "gemini" or "template"."""
-        with self._lock:
-            if cache_key in self._cache:
-                self._cache.move_to_end(cache_key)
-                return self._cache[cache_key]
+        cached = self._cache_get(cache_key)
+        if cached is not None:
+            return cached
 
-        result: dict[str, Any] = template_summary(cluster)
-        source, model, fallback_reason = "template", "template-v1", None
+        result: dict[str, Any] = {**template_summary(cluster), "source": "template", "model": "template-v1"}
         if self._settings.gemini_enabled:
             try:
                 generated = self._call_gemini(cluster, samples)
-                result = {**result, **{k: self._sanitize(v) for k, v in generated.items()
-                                       if k in {"summary_en", "summary_hi", "evidence",
-                                                "recommended_action", "caveats"}}}
-                source, model = "gemini", self.model_name
-            except Exception as exc:  # noqa: BLE001 - any model failure falls back safely
-                logger.exception("Gemini summary failed; using template fallback")
-                fallback_reason = _describe_error(exc)
-        result = {**result, "source": source, "model": model, "disclaimer": DISCLAIMER}
-        if fallback_reason:
-            result["fallback_reason"] = fallback_reason
+            except GeminiUnavailableError as exc:
+                logger.warning("Gemini summary unavailable (%s); using template fallback", exc)
+                result["fallback_reason"] = str(exc)
+            else:
+                result.update({k: _sanitize(v) for k, v in generated.items() if k in SUMMARY_FIELDS})
+                result.update(source="gemini", model=self.model_name)
+        result["disclaimer"] = DISCLAIMER
 
-        # Only cache successful model output (or template-only mode), so a
+        # Cache model output (or template-only mode) but never a fallback, so a
         # transient Gemini failure is retried on the next request.
-        if source == "gemini" or not self._settings.gemini_enabled:
-            with self._lock:
-                self._cache[cache_key] = result
-                while len(self._cache) > self._cache_size:
-                    self._cache.popitem(last=False)
+        if result["source"] == "gemini" or not self._settings.gemini_enabled:
+            self._cache_put(cache_key, result)
         return result
+
+    def _cache_get(self, key: str) -> dict[str, Any] | None:
+        with self._lock:
+            if key not in self._cache:
+                return None
+            self._cache.move_to_end(key)
+            return self._cache[key]
+
+    def _cache_put(self, key: str, value: dict[str, Any]) -> None:
+        with self._lock:
+            self._cache[key] = value
+            while len(self._cache) > self._cache_size:
+                self._cache.popitem(last=False)
+
+
+def _parse_summary(text: str) -> dict[str, Any]:
+    """Validate the model's JSON reply against the expected summary fields."""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise GeminiUnavailableError("invalid JSON from model") from exc
+    if not isinstance(data, dict) or not SUMMARY_FIELDS.issubset(data):
+        raise GeminiUnavailableError("model response missing fields")
+    return data
+
+
+def _sanitize(value: Any) -> Any:
+    """Re-redact model output and bound its size (defence in depth)."""
+    if isinstance(value, str):
+        return redact(value)[0][:1500]
+    if isinstance(value, list):
+        return [_sanitize(v) for v in value[:8]]
+    return value
 
 
 def _describe_error(exc: Exception) -> str:
@@ -213,6 +238,4 @@ def _describe_error(exc: Exception) -> str:
         value = getattr(exc, attr, None)
         if value is not None:
             parts.append(str(value))
-    if isinstance(exc, ValueError):  # includes JSONDecodeError; our own messages only
-        parts.append(redact(str(exc))[0][:120])
     return " ".join(parts)

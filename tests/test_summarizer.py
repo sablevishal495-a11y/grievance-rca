@@ -1,8 +1,12 @@
 import json
 from types import SimpleNamespace
 
+import httpx
+import pytest
+from google.genai import errors
+
 from app.config import Settings
-from app.summarizer import Summarizer
+from app.summarizer import FALLBACK_MODELS, Summarizer
 
 CLUSTER = {
     "district": "Sehore", "block": "Ashta", "category_label_en": "Drinking water supply",
@@ -14,134 +18,97 @@ CLUSTER = {
     "drivers": [{"factor": "repeat_rate", "contribution": 18.0}],
     "recommended_intervention_en": "Preventive maintenance", "recommended_intervention_hi": "निवारक रखरखाव",
 }
+PAYLOAD = {"summary_en": "ok", "summary_hi": "ठीक", "evidence": ["e"], "recommended_action": "a", "caveats": "c"}
+STATUS = {400: "INVALID_ARGUMENT", 404: "NOT_FOUND", 429: "RESOURCE_EXHAUSTED", 503: "UNAVAILABLE"}
+
+
+def api_error(code: int) -> errors.APIError:
+    """A real google-genai error, as the SDK raises it."""
+    body = {"error": {"code": code, "message": "x", "status": STATUS[code]}}
+    return errors.ServerError(code, body) if code >= 500 else errors.ClientError(code, body)
 
 
 class FakeModels:
-    def __init__(self, payload):
-        self.payload = payload
-        self.calls = 0
+    """Scripted Gemini backend: per-model outcome is an exception, None (empty) or a payload."""
 
-    def generate_content(self, **_):
-        self.calls += 1
-        return SimpleNamespace(text=json.dumps(self.payload))
+    def __init__(self, outcomes=None, default=PAYLOAD):
+        self.outcomes, self.default, self.seen = outcomes or {}, default, []
+
+    def generate_content(self, *, model, **_):
+        self.seen.append(model)
+        outcome = self.outcomes.get(model, self.default)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return SimpleNamespace(text=None if outcome is None else
+                               outcome if isinstance(outcome, str) else json.dumps(outcome))
 
 
-def _gemini_settings():
-    return Settings(gemini_api_key="test-key", hash_salt="s")
+def make(models: FakeModels, **settings) -> Summarizer:
+    summarizer = Summarizer(Settings(gemini_api_key="k", hash_salt="s", **settings))
+    summarizer._client = SimpleNamespace(models=models)
+    return summarizer
 
 
 def test_template_when_gemini_not_configured():
     result = Summarizer(Settings(hash_salt="s")).summarize(CLUSTER, [], "k")
     assert result["source"] == "template" and "Ashta" in result["summary_en"] and "हैंडपंप" in result["summary_hi"]
+    assert "No automated action" in result["disclaimer"]
 
 
 def test_gemini_output_is_sanitised_and_cached():
-    payload = {"summary_en": "Issue recurs. Contact 9876543210", "summary_hi": "समस्या",
-               "evidence": ["12 repeats"], "recommended_action": "Maintain pumps", "caveats": "Hypothesis"}
-    summarizer = Summarizer(_gemini_settings())
-    models = FakeModels(payload)
-    summarizer._client = SimpleNamespace(models=models)
+    models = FakeModels(default={**PAYLOAD, "summary_en": "Issue recurs. Contact 9876543210"})
+    summarizer = make(models)
     first = summarizer.summarize(CLUSTER, ["sample"], "k1")
     second = summarizer.summarize(CLUSTER, ["sample"], "k1")
     assert first["source"] == "gemini" and "[PHONE]" in first["summary_en"]
-    assert first is second and models.calls == 1
+    assert first is second and len(models.seen) == 1
 
 
-def test_falls_back_when_gemini_returns_bad_json():
-    summarizer = Summarizer(_gemini_settings())
-    summarizer._client = SimpleNamespace(models=FakeModels({"unexpected": True}))
-    assert summarizer.summarize(CLUSTER, [], "k2")["source"] == "template"
+@pytest.mark.parametrize(
+    ("reply", "reason"),
+    [({"unexpected": True}, "model response missing fields"), ("not json", "invalid JSON from model"),
+     (None, "empty response")],
+)
+def test_bad_model_replies_fall_back(reply, reason):
+    result = make(FakeModels(default=reply)).summarize(CLUSTER, [], "k2")
+    assert result["source"] == "template" and result["model"] == "template-v1"
+    assert result["fallback_reason"] == reason
 
 
-class FailingModels:
-    def __init__(self):
-        self.calls = 0
-
-    def generate_content(self, **_):
-        self.calls += 1
-        error = RuntimeError("boom")
-        error.code = 400
-        error.status = "INVALID_ARGUMENT"
-        raise error
-
-
-def test_failure_reports_reason_and_is_not_cached():
-    summarizer = Summarizer(_gemini_settings())
-    models = FailingModels()
-    summarizer._client = SimpleNamespace(models=models)
+def test_non_retryable_error_stops_and_is_not_cached():
+    models = FakeModels(default=api_error(400))
+    summarizer = make(models)
     first = summarizer.summarize(CLUSTER, [], "k3")
     summarizer.summarize(CLUSTER, [], "k3")
-    assert first["source"] == "template" and first["model"] == "template-v1"
-    assert first["fallback_reason"] == "RuntimeError 400 INVALID_ARGUMENT"
-    assert models.calls == 2  # retried, not served from cache
+    assert first["fallback_reason"] == "ClientError 400 INVALID_ARGUMENT"
+    assert len(models.seen) == 2  # one model per attempt, retried on the next request (not cached)
 
 
-def test_empty_gemini_response_falls_back():
-    summarizer = Summarizer(_gemini_settings())
-    summarizer._client = SimpleNamespace(
-        models=SimpleNamespace(generate_content=lambda **_: SimpleNamespace(text=None)))
+@pytest.mark.parametrize("failure", [api_error(404), api_error(429), api_error(503), httpx.ReadTimeout("slow")])
+def test_retryable_failure_moves_to_next_model(failure):
+    models = FakeModels({"old-model": failure})
+    summarizer = make(models, gemini_model="old-model")
     result = summarizer.summarize(CLUSTER, [], "k4")
-    assert result["source"] == "template" and "empty response" in result["fallback_reason"]
+    assert result["source"] == "gemini" and result["model"] == FALLBACK_MODELS[0]
+    assert models.seen == ["old-model", FALLBACK_MODELS[0]]
+    summarizer.summarize(CLUSTER, [], "k5")
+    assert models.seen[-1] == FALLBACK_MODELS[0]  # remembers the model that worked
 
 
-class RetiredThenOkModels:
-    """First model returns 404 (retired); any other model answers."""
-
-    def __init__(self, payload, retired):
-        self.payload, self.retired, self.seen = payload, retired, []
-
-    def generate_content(self, *, model, **_):
-        self.seen.append(model)
-        if model in self.retired:
-            error = RuntimeError("not found")
-            error.code = 404
-            raise error
-        return SimpleNamespace(text=json.dumps(self.payload))
+def test_all_models_unavailable_reports_last_error():
+    models = FakeModels(default=api_error(503))
+    result = make(models, gemini_model="old-model").summarize(CLUSTER, [], "k6")
+    assert result["source"] == "template" and result["fallback_reason"] == "ServerError 503 UNAVAILABLE"
+    assert models.seen == ["old-model", *FALLBACK_MODELS]
 
 
-PAYLOAD = {"summary_en": "ok", "summary_hi": "ठीक", "evidence": ["e"], "recommended_action": "a", "caveats": "c"}
-
-
-def test_retired_model_falls_back_to_next_stable_model():
-    settings = Settings(gemini_api_key="k", gemini_model="old-model", hash_salt="s")
-    summarizer = Summarizer(settings)
-    models = RetiredThenOkModels(PAYLOAD, retired={"old-model"})
-    summarizer._client = SimpleNamespace(models=models)
-    result = summarizer.summarize(CLUSTER, [], "k5")
-    assert result["source"] == "gemini" and result["model"] == "gemini-3.8-flash"
-    assert models.seen == ["old-model", "gemini-3.8-flash"]
-    summarizer.summarize(CLUSTER, [], "k6")
-    assert models.seen[-1] == "gemini-3.8-flash"  # remembers the working model
-
-
-def test_all_models_retired_reports_reason():
-    from app.summarizer import FALLBACK_MODELS
-
-    settings = Settings(gemini_api_key="k", gemini_model="old-model", hash_salt="s")
-    summarizer = Summarizer(settings)
-    summarizer._client = SimpleNamespace(models=RetiredThenOkModels(PAYLOAD, {"old-model", *FALLBACK_MODELS}))
-    result = summarizer.summarize(CLUSTER, [], "k7")
-    assert result["source"] == "template" and result["fallback_reason"] == "RuntimeError 404"
-
-
-def test_overloaded_model_falls_back():
-    class Overloaded(RetiredThenOkModels):
-        def generate_content(self, *, model, **kw):
-            if model == "gemini-3.8-flash":
-                self.seen.append(model)
-                error = RuntimeError("overloaded")
-                error.code = 503
-                raise error
-            return super().generate_content(model=model, **kw)
-
+def test_client_is_built_once_with_timeout():
     summarizer = Summarizer(Settings(gemini_api_key="k", hash_salt="s"))
-    models = Overloaded(PAYLOAD, retired=set())
-    summarizer._client = SimpleNamespace(models=models)
-    result = summarizer.summarize(CLUSTER, [], "k8")
-    assert result["source"] == "gemini" and result["model"] == "gemini-3.6-flash"
+    assert summarizer._get_client() is summarizer._get_client()
 
 
-def test_client_is_built_with_timeout():
-    summarizer = Summarizer(Settings(gemini_api_key="k", hash_salt="s"))
-    client = summarizer._get_client()
-    assert client is summarizer._get_client()
+def test_cache_is_bounded():
+    summarizer = Summarizer(Settings(hash_salt="s"), cache_size=2)
+    for key in ("a", "b", "c"):
+        summarizer.summarize(CLUSTER, [], key)
+    assert list(summarizer._cache) == ["b", "c"]

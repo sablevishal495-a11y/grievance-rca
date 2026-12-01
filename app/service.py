@@ -1,21 +1,24 @@
-"""Application service: owns the record set, cached analysis, officer feedback
-loop and intervention tracking. All API handlers go through this class."""
+"""Application service: owns the de-identified record set and its cached
+analysis, and orchestrates queries, classification and the officer feedback
+loop. All API handlers go through ``GrievanceService``."""
 
 from __future__ import annotations
 
 import statistics
 import threading
-import uuid
 from collections import Counter
 from collections.abc import Iterable
-from datetime import UTC, date, datetime, timedelta
+from datetime import date
 from typing import Any
 
 from .analytics import Analysis, Cluster, analyze, near_duplicates, week_start
 from .audit import AuditLog
 from .classifier import classify, evaluate
 from .config import Settings
+from .errors import CapacityError, NotFoundError
 from .geo import DISTRICTS, coordinates
+from .impact import intervention_impact
+from .officer import OfficerLog
 from .records import Grievance, build_record, hash_citizen
 from .redaction import redact
 from .repository import Repository
@@ -24,16 +27,7 @@ from .summarizer import DISCLAIMER, Summarizer
 from .taxonomy import CATEGORIES, CATEGORY_BY_CODE, OTHER, as_dict, root_cause
 from .textproc import detect_language, shingles
 
-REVIEWS = "reviews"
-INTERVENTIONS = "interventions"
-
-
-class NotFoundError(LookupError):
-    """Raised when a cluster or intervention id does not exist."""
-
-
-class CapacityError(RuntimeError):
-    """Raised when a write would exceed a configured storage limit."""
+__all__ = ["CapacityError", "GrievanceService", "NotFoundError"]
 
 
 def _ratio(numerator: int, denominator: int) -> float:
@@ -56,10 +50,6 @@ def _block_row(district: str, block: str, items: list[Grievance], top: Cluster |
     }
 
 
-def _now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
-
-
 class GrievanceService:
     def __init__(self, settings: Settings, repository: Repository, audit: AuditLog,
                  summarizer: Summarizer) -> None:
@@ -67,6 +57,7 @@ class GrievanceService:
         self.repo = repository
         self.audit = audit
         self.summarizer = summarizer
+        self.officers = OfficerLog(repository, audit, settings.max_officer_docs)
         self._lock = threading.RLock()
         self._records: list[Grievance] = []
         self._redactions: Counter[str] = Counter()
@@ -164,7 +155,7 @@ class GrievanceService:
             "redactions": dict(self._redactions),
             **self._weekly_series(records),
             "classification_macro_f1": self.classification_metrics()["macro_f1"],
-            **self.governance_metrics(),
+            **self.officers.metrics(),
         }
 
     def _quality_rates(self, records: list[Grievance]) -> dict[str, Any]:
@@ -218,7 +209,7 @@ class GrievanceService:
             cluster = self._get_cluster(cluster_id)
             by_id = self._analysis.by_id
             samples = [by_id[i] for i in cluster.grievance_ids[:8]]
-            reviews = [r for r in self.repo.list(REVIEWS) if r["cluster_id"] == cluster_id]
+            reviews = self.officers.reviews(cluster_id)
             interventions = [i for i in self.list_interventions() if i["cluster_id"] == cluster_id]
         return {
             **cluster.to_dict(),
@@ -313,123 +304,44 @@ class GrievanceService:
     # ------------------------------------------------- officer feedback loop
     def add_review(self, cluster_id: str, decision: str, corrected_root_cause: str | None,
                    reviewer_role: str, note: str) -> dict[str, Any]:
+        """Record an officer's verdict; a correction relabels the cluster and re-runs analytics."""
         with self._lock:
             cluster = self._get_cluster(cluster_id)
             if corrected_root_cause:
                 valid = {rc.code for rc in CATEGORY_BY_CODE[cluster.category].root_causes}
                 if corrected_root_cause not in valid:
                     raise ValueError("corrected_root_cause is not valid for this category")
-            review_id = uuid.uuid4().hex[:12]
-            review: dict[str, Any] = {
-                "id": review_id,
-                "cluster_id": cluster_id,
-                "decision": decision,
-                "corrected_root_cause": corrected_root_cause,
-                "reviewer_role": reviewer_role,
-                "note": redact(note)[0],
-                "created_at": _now(),
-            }
-            self._check_capacity(REVIEWS)
-            self.repo.add(REVIEWS, review_id, review)
-            # Feedback loop: an officer correction relabels the cluster's records.
+            review = self.officers.add_review(cluster_id, decision, corrected_root_cause, reviewer_role, note)
             relabelled = 0
             if decision == "reject" and corrected_root_cause:
                 for gid in cluster.grievance_ids:
                     self._analysis.by_id[gid].root_cause = corrected_root_cause
-                    relabelled += 1
+                relabelled = len(cluster.grievance_ids)
                 self._reanalyze()
-        self.audit.record("review", subject=cluster_id, actor=reviewer_role, source="officer",
-                          output_payload=review)
         return {**review, "relabelled_records": relabelled}
 
     def list_reviews(self) -> list[dict[str, Any]]:
-        return self.repo.list(REVIEWS)
+        return self.officers.reviews()
 
     # ---------------------------------------------------- interventions
     def add_intervention(self, cluster_id: str, action: str, owner_role: str,
                          start_date: date, due_date: date) -> dict[str, Any]:
         with self._lock:
             cluster = self._get_cluster(cluster_id)
-            doc_id = uuid.uuid4().hex[:12]
-            doc: dict[str, Any] = {
-                "id": doc_id,
-                "cluster_id": cluster_id,
-                "district": cluster.district,
-                "block": cluster.block,
-                "category": cluster.category,
-                "root_cause": cluster.root_cause,
-                "action": redact(action)[0],
-                "owner_role": owner_role,
-                "start_date": start_date.isoformat(),
-                "due_date": due_date.isoformat(),
-                "status": "planned",
-                "history": [{"status": "planned", "at": _now(), "note": ""}],
-                "created_at": _now(),
-            }
-            self._check_capacity(INTERVENTIONS)
-            self.repo.add(INTERVENTIONS, doc_id, doc)
-        self.audit.record("intervention_created", subject=cluster_id, actor=owner_role,
-                          source="officer", output_payload=doc)
+            key = {"cluster_id": cluster_id, "district": cluster.district, "block": cluster.block,
+                   "category": cluster.category, "root_cause": cluster.root_cause}
+            doc = self.officers.add_intervention(key, action, owner_role, start_date, due_date)
         return self._with_impact(doc)
 
     def update_intervention(self, intervention_id: str, status: str, note: str) -> dict[str, Any]:
         with self._lock:
-            current = next((i for i in self.repo.list(INTERVENTIONS) if i["id"] == intervention_id), None)
-            if current is None:
-                raise NotFoundError(intervention_id)
-            history = [*current.get("history", []), {"status": status, "at": _now(), "note": redact(note)[0]}]
-            updated = self.repo.update(INTERVENTIONS, intervention_id, {"status": status, "history": history})
-            if updated is None:
-                raise NotFoundError(intervention_id)
-        self.audit.record("intervention_updated", subject=intervention_id, actor=current["owner_role"],
-                          source="officer", output_payload={"status": status})
+            updated = self.officers.update_intervention(intervention_id, status, note)
         return self._with_impact(updated)
 
     def list_interventions(self) -> list[dict[str, Any]]:
-        return [self._with_impact(doc) for doc in self.repo.list(INTERVENTIONS)]
+        return [self._with_impact(doc) for doc in self.officers.interventions()]
 
     def _with_impact(self, doc: dict[str, Any]) -> dict[str, Any]:
-        """Compare complaint volume and repeat share 4 weeks before vs after start."""
-        start = date.fromisoformat(doc["start_date"])
-        as_of = self._analysis.as_of
-        records = [g for g in self._records
-                   if (g.district, g.block, g.category) == (doc["district"], doc["block"], doc["category"])
-                   and g.root_cause == doc["root_cause"]]
-        before = [g for g in records if start - timedelta(days=28) <= g.created_at < start]
-        after_days = max(0, min(28, (as_of - start).days + 1))
-        after = [g for g in records if start <= g.created_at < start + timedelta(days=after_days)]
-
-        def per_week(items: list[Grievance], days: int) -> float | None:
-            return round(len(items) / (days / 7), 2) if days else None
-
-        def repeat_share(items: list[Grievance]) -> float | None:
-            return round(sum(g.is_repeat for g in items) / len(items), 3) if items else None
-
-        return {
-            **doc,
-            "impact": {
-                "before_per_week": per_week(before, 28),
-                "after_per_week": per_week(after, after_days),
-                "before_repeat_rate": repeat_share(before),
-                "after_repeat_rate": repeat_share(after),
-                "after_window_days": after_days,
-            },
-        }
-
-    def _check_capacity(self, collection: str) -> None:
-        if len(self.repo.list(collection)) >= self.settings.max_officer_docs:
-            raise CapacityError(f"{collection} limit of {self.settings.max_officer_docs} reached")
-
-    def governance_metrics(self) -> dict[str, Any]:
-        reviews = self.repo.list(REVIEWS)
-        decided = [r for r in reviews if r["decision"] in {"accept", "reject"}]
-        accepted = sum(r["decision"] == "accept" for r in decided)
-        interventions = self.repo.list(INTERVENTIONS)
-        active = [i for i in interventions if i["status"] != "dropped"]
-        done = sum(i["status"] == "done" for i in active)
-        return {
-            "reviews": len(reviews),
-            "review_acceptance_rate": round(accepted / len(decided), 3) if decided else None,
-            "interventions": len(interventions),
-            "action_closure_rate": round(done / len(active), 3) if active else None,
-        }
+        with self._lock:
+            impact = intervention_impact(self._records, doc, self._analysis.as_of)
+        return {**doc, "impact": impact}

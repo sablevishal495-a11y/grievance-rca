@@ -82,6 +82,16 @@ def create_repository(firestore_enabled: bool, project: str | None) -> Repositor
     if firestore_enabled:
         try:
             return FirestoreRepository(project)
-        except Exception:  # noqa: BLE001 - fall back safely; never crash startup
-            logger.exception("Firestore unavailable; falling back to in-memory storage")
+        except _firestore_setup_errors() as exc:
+            logger.warning("Firestore unavailable (%s); falling back to in-memory storage", type(exc).__name__)
     return MemoryRepository()
+
+
+def _firestore_setup_errors() -> tuple[type[BaseException], ...]:
+    """Errors meaning "Firestore is not usable here": missing library or credentials."""
+    errors: tuple[type[BaseException], ...] = (ImportError, OSError, ValueError)
+    try:
+        from google.auth.exceptions import GoogleAuthError
+    except ImportError:
+        return errors
+    return (*errors, GoogleAuthError)

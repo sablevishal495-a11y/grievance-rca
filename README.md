@@ -13,15 +13,15 @@
 | Brief requirement | Implementation | Where |
 |---|---|---|
 | Hindi/English NLP | Hindi/English normalisation (Devanagari digits, matras), language detection, explainable taxonomy classifier with matched-term evidence | `app/textproc.py`, `app/classifier.py` |
-| Taxonomy mapping | 8 service categories → department, owner **role**, Lok Sewa-style service standard (days), root-cause hypotheses, preventive interventions, all in both English and Hindi | `app/taxonomy.py` |
+| Taxonomy mapping | 8 service categories → department, owner **role**, Lok Sewa-style service standard (days), root-cause hypotheses, preventive interventions, all in both English and Hindi. Kept as data, validated on load | `app/data/taxonomy.json`, `app/taxonomy.py` |
 | Duplicate / near-duplicate detection | Character-shingle Jaccard (works for any script) plus a keyed complainant hash, compared only within the same (district, block, category) and a 30-day sliding window, so cost is O(n·w), not O(n²) | `app/analytics.py` |
 | Root-cause clusters | (district, block, category, root cause) clusters with an **explainable priority score**: weighted repeat rate, closures without a lasting fix, reopenings, service-standard breaches, low satisfaction and volume. Each factor's contribution is shown | `app/analytics.py` |
 | Resolution-quality signals | "Closed, then repeated" (closure without fix), reopen rate, SLA breach, satisfaction | `app/analytics.py` |
 | Trend alerts | Weekly z-score against each cluster's own trailing baseline, with a variance floor so one stray complaint doesn't raise an alert. Each alert reports *days to detect* | `detect_spikes`, `build_alerts` |
-| Geospatial dashboard | Block-level bubble map (size = volume, colour = repeat rate, ring = alert) plus a matching table for screen readers. No point locations | `static/app.js`, `/api/map` |
+| Geospatial dashboard | Block-level bubble map (size = volume, colour = repeat rate, ring = alert) plus a matching table for screen readers. No point locations | `static/js/views.js`, `/api/map` |
 | Explainable summaries | **Google Gemini** writes an English + Hindi summary from aggregate statistics and redacted samples only. Output is re-redacted. If Gemini is unavailable, a deterministic template summary is used | `app/summarizer.py` |
-| Officer feedback loop | Officers accept, reject or correct a root cause. A correction relabels the cluster's records and re-runs the analysis. Acceptance rate is tracked | `POST /api/reviews` |
-| Intervention tracking | Plan → in progress → done, with automatic before-vs-after impact (complaints per week and repeat rate, 4 weeks each side) | `/api/interventions` |
+| Officer feedback loop | Officers accept, reject or correct a root cause. A correction relabels the cluster's records and re-runs the analysis. Acceptance rate is tracked | `app/officer.py`, `POST /api/reviews` |
+| Intervention tracking | Plan → in progress → done, with automatic before-vs-after impact (complaints per week and repeat rate, 4 weeks each side) | `app/impact.py`, `/api/interventions` |
 | Speech-to-text only where consented | No STT engine is bundled. Ingest records carry `source` (`typed` or `speech_transcript`), and a transcript is **rejected unless `speech_consent` is true** | `app/schemas.py` |
 
 ### Success measures (all computed live)
@@ -61,7 +61,7 @@ CM Helpline export (de-identified) ─► POST /api/grievances
 ```
 
 - **Backend:** FastAPI, Pydantic v2 (strict models, `extra="forbid"`, length limits)
-- **Frontend:** vanilla JS with no third-party code. Strict CSP (`default-src 'self'`). Data is written only through `textContent`/DOM APIs, never `innerHTML`
+- **Frontend:** vanilla ES modules with no third-party code or build step: `i18n`, `format` (pure helpers), `dom`, `api`, `charts`, `views`, `dialog`, `app`. Strict CSP (`default-src 'self'`). Data is written only through `textContent`/DOM APIs; a test fails the build if `innerHTML`, `eval` or similar appear
 - **Google services:** Gemini via `google-genai` (AI Studio key or Vertex AI). Optional: Firestore (persistence), Cloud Run, Cloud Logging and Secret Manager
 - **Hosting:** Vercel (FastAPI zero-config) or Cloud Run (Dockerfile included)
 
@@ -84,6 +84,22 @@ Built to WCAG 2.1 AA: skip link, landmarks and section navigation, labelled form
 
 Repeat detection is O(n·w): it compares only within the same block and category, over a 30-day window. Each taxonomy term list has one combined regex that rejects non-matching categories in a single pass. Classification results and F1 reports are cached and recomputed only when the data changes. A stress test of 400 mixed concurrent requests on 16 threads gave 0 errors and an intact audit chain.
 
+## Code layout
+
+| Module | Responsibility |
+|---|---|
+| `app/main.py` | FastAPI routes, error mapping, ingest auth |
+| `app/service.py` | Record set, cached analysis, queries, feedback-loop orchestration |
+| `app/analytics.py` | Repeat detection, root-cause clusters and scoring, spike alerts |
+| `app/classifier.py`, `app/taxonomy.py`, `app/textproc.py` | Hindi/English text processing and explainable classification |
+| `app/redaction.py`, `app/records.py` | PII redaction and the ingest pipeline |
+| `app/officer.py`, `app/impact.py` | Officer reviews and interventions, before/after impact |
+| `app/summarizer.py` | Gemini summaries with model fallback and template fallback |
+| `app/audit.py`, `app/security.py`, `app/repository.py` | Hash-chained audit, HTTP hardening, storage (memory or Firestore) |
+| `app/data/*.json` | Bilingual taxonomy and synthetic-data templates (data, not code) |
+| `static/js/*.js` | Dashboard ES modules |
+| `tests/`, `tests/js/` | pytest suite (incl. WCAG markup checks) and Node unit tests |
+
 ## Run locally
 
 ```bash
@@ -97,7 +113,8 @@ uvicorn app.main:app --reload --port 8080
 Tests, lint and coverage:
 
 ```bash
-pytest --cov=app                               # 63 tests, ~97% coverage
+pytest --cov=app                               # 78 tests (API, analytics, security, accessibility), ~97% coverage
+node --test "tests/js/*.test.mjs"             # 20 frontend unit tests (Node 24, no dependencies)
 ruff check app tests
 mypy app --strict --ignore-missing-imports     # 0 errors
 bandit -r app -q                               # 0 issues

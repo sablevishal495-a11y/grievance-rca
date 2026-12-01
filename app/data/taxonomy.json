@@ -1,0 +1,566 @@
+{
+  "_comment": "Bilingual service taxonomy for CM Helpline 181. Owners are roles, never named people. sla_days = service standard.",
+  "categories": [
+    {
+      "code": "water_supply",
+      "label_en": "Drinking water supply",
+      "label_hi": "पेयजल आपूर्ति",
+      "department": "Public Health Engineering",
+      "owner_role": "Executive Engineer, PHED",
+      "sla_days": 3,
+      "terms": [
+        "water",
+        "drinking water",
+        "handpump",
+        "hand pump",
+        "tap",
+        "pipeline",
+        "borewell",
+        "tanker",
+        "पानी",
+        "पेयजल",
+        "हैंडपंप",
+        "नल",
+        "पाइपलाइन",
+        "बोरवेल",
+        "टैंकर"
+      ],
+      "root_causes": [
+        {
+          "code": "handpump_failure",
+          "label_en": "Hand-pump / borewell breakdown",
+          "label_hi": "हैंडपंप/बोरवेल खराबी",
+          "terms": [
+            "handpump",
+            "hand pump",
+            "borewell",
+            "हैंडपंप",
+            "बोरवेल",
+            "बोरिंग"
+          ],
+          "intervention_en": "Run a block-level preventive maintenance cycle for hand pumps (spares stocked, monthly mechanic visits) instead of complaint-by-complaint repair.",
+          "intervention_hi": "हैंडपंपों के लिए ब्लॉक-स्तरीय निवारक रखरखाव चक्र चलाएँ (पुर्जों का भंडार, मासिक मैकेनिक दौरा)।"
+        },
+        {
+          "code": "pipeline_leak",
+          "label_en": "Pipeline leakage / damage",
+          "label_hi": "पाइपलाइन रिसाव/क्षति",
+          "terms": [
+            "leak",
+            "leakage",
+            "burst",
+            "broken pipe",
+            "लीकेज",
+            "रिसाव",
+            "टूटी पाइपलाइन",
+            "पाइप फूट"
+          ],
+          "intervention_en": "Survey the distribution line in the affected area, replace damaged segments and log repairs against the asset.",
+          "intervention_hi": "प्रभावित क्षेत्र की वितरण लाइन का सर्वे कर क्षतिग्रस्त हिस्से बदलें और मरम्मत को परिसंपत्ति रिकॉर्ड में दर्ज करें।"
+        },
+        {
+          "code": "water_quality",
+          "label_en": "Water quality / contamination",
+          "label_hi": "पानी की गुणवत्ता/प्रदूषण",
+          "terms": [
+            "dirty",
+            "contaminated",
+            "muddy",
+            "smell",
+            "गंदा",
+            "दूषित",
+            "मटमैला",
+            "बदबू"
+          ],
+          "intervention_en": "Test water samples at source and tank, chlorinate, and share results with the panchayat/ward.",
+          "intervention_hi": "स्रोत और टंकी के पानी के नमूनों की जाँच, क्लोरीनीकरण और परिणाम पंचायत/वार्ड को साझा करें।"
+        },
+        {
+          "code": "irregular_supply",
+          "label_en": "Irregular supply schedule",
+          "label_hi": "अनियमित आपूर्ति",
+          "terms": [
+            "irregular",
+            "not coming",
+            "no supply",
+            "schedule",
+            "अनियमित",
+            "नहीं आ रहा",
+            "सप्लाई बंद"
+          ],
+          "intervention_en": "Publish a fixed supply schedule, keep a tanker fallback and check pump-house power availability.",
+          "intervention_hi": "निश्चित आपूर्ति समय-सारणी प्रकाशित करें, टैंकर विकल्प रखें और पंप-हाउस की बिजली उपलब्धता जाँचें।"
+        }
+      ]
+    },
+    {
+      "code": "electricity",
+      "label_en": "Electricity supply and billing",
+      "label_hi": "बिजली आपूर्ति एवं बिलिंग",
+      "department": "Energy (DISCOM)",
+      "owner_role": "Superintending Engineer, DISCOM",
+      "sla_days": 2,
+      "terms": [
+        "electricity",
+        "power",
+        "transformer",
+        "meter",
+        "bill",
+        "voltage",
+        "बिजली",
+        "ट्रांसफार्मर",
+        "मीटर",
+        "बिल",
+        "वोल्टेज",
+        "कटौती"
+      ],
+      "root_causes": [
+        {
+          "code": "transformer_failure",
+          "label_en": "Transformer failure / overload",
+          "label_hi": "ट्रांसफार्मर खराबी/ओवरलोड",
+          "terms": [
+            "transformer",
+            "burnt",
+            "ट्रांसफार्मर",
+            "जल गया"
+          ],
+          "intervention_en": "Load-audit the feeder, add transformer capacity and keep a buffer transformer at the sub-division.",
+          "intervention_hi": "फीडर का लोड ऑडिट करें, ट्रांसफार्मर क्षमता बढ़ाएँ और उपसंभाग पर बफर ट्रांसफार्मर रखें।"
+        },
+        {
+          "code": "billing_error",
+          "label_en": "Billing / meter-reading errors",
+          "label_hi": "बिलिंग/मीटर रीडिंग त्रुटि",
+          "terms": [
+            "excess bill",
+            "wrong reading",
+            "meter",
+            "bill",
+            "ज्यादा बिल",
+            "गलत रीडिंग",
+            "मीटर"
+          ],
+          "intervention_en": "Audit meter-reading routes with the most disputes; move to photo-based readings and correct bills before issue.",
+          "intervention_hi": "सबसे अधिक विवाद वाले मीटर-रीडिंग मार्गों का ऑडिट करें; फोटो-आधारित रीडिंग अपनाएँ।"
+        },
+        {
+          "code": "outage",
+          "label_en": "Unscheduled outages / low voltage",
+          "label_hi": "अनिर्धारित कटौती/कम वोल्टेज",
+          "terms": [
+            "power cut",
+            "outage",
+            "no electricity",
+            "low voltage",
+            "कटौती",
+            "बिजली नहीं",
+            "बिजली गुल",
+            "कम वोल्टेज"
+          ],
+          "intervention_en": "Publish planned shutdowns in advance, analyse feeder trip logs and fix recurring line faults.",
+          "intervention_hi": "नियोजित कटौती की सूचना पहले दें, फीडर ट्रिप लॉग का विश्लेषण कर बार-बार की लाइन खराबी ठीक करें।"
+        }
+      ]
+    },
+    {
+      "code": "pension",
+      "label_en": "Social security pension",
+      "label_hi": "सामाजिक सुरक्षा पेंशन",
+      "department": "Social Justice & Disability Welfare",
+      "owner_role": "Deputy Director, Social Justice",
+      "sla_days": 15,
+      "terms": [
+        "pension",
+        "old age",
+        "widow",
+        "पेंशन",
+        "वृद्धावस्था",
+        "विधवा"
+      ],
+      "root_causes": [
+        {
+          "code": "payment_delay",
+          "label_en": "Payment delay / stoppage",
+          "label_hi": "भुगतान में देरी/रोक",
+          "terms": [
+            "not received",
+            "delayed",
+            "stopped",
+            "months",
+            "नहीं मिली",
+            "नहीं आई",
+            "रुकी",
+            "महीने"
+          ],
+          "intervention_en": "Reconcile the beneficiary list with failed DBT transactions monthly and re-trigger failed payments.",
+          "intervention_hi": "हर महीने लाभार्थी सूची का विफल DBT लेनदेन से मिलान करें और विफल भुगतान दोबारा भेजें।"
+        },
+        {
+          "code": "ekyc_linkage",
+          "label_en": "e-KYC / bank seeding failure",
+          "label_hi": "ई-केवाईसी/बैंक सीडिंग विफलता",
+          "terms": [
+            "kyc",
+            "aadhaar link",
+            "bank account",
+            "seeding",
+            "केवाईसी",
+            "आधार लिंक",
+            "खाता",
+            "सीडिंग"
+          ],
+          "intervention_en": "Hold doorstep e-KYC and bank-seeding camps in the affected blocks.",
+          "intervention_hi": "प्रभावित ब्लॉकों में घर-घर ई-केवाईसी और बैंक सीडिंग शिविर लगाएँ।"
+        },
+        {
+          "code": "eligibility_rejection",
+          "label_en": "Eligibility rejection / name removed",
+          "label_hi": "पात्रता निरस्त/नाम कटना",
+          "terms": [
+            "rejected",
+            "name removed",
+            "not eligible",
+            "नाम कट",
+            "अपात्र",
+            "निरस्त"
+          ],
+          "intervention_en": "Review recent removals for data errors and send written reasons with an appeal route.",
+          "intervention_hi": "हाल में हटाए गए नामों की डेटा त्रुटियों हेतु समीक्षा करें और लिखित कारण व अपील का मार्ग दें।"
+        }
+      ]
+    },
+    {
+      "code": "ration_pds",
+      "label_en": "Ration / Public Distribution System",
+      "label_hi": "राशन / सार्वजनिक वितरण प्रणाली",
+      "department": "Food, Civil Supplies & Consumer Protection",
+      "owner_role": "District Supply Officer",
+      "sla_days": 7,
+      "terms": [
+        "ration",
+        "pds",
+        "fair price shop",
+        "wheat",
+        "rice",
+        "राशन",
+        "गेहूं",
+        "चावल",
+        "कोटा",
+        "उचित मूल्य"
+      ],
+      "root_causes": [
+        {
+          "code": "shop_closed",
+          "label_en": "Fair price shop not opening",
+          "label_hi": "उचित मूल्य दुकान नहीं खुलना",
+          "terms": [
+            "shop closed",
+            "not open",
+            "दुकान बंद",
+            "नहीं खुलती"
+          ],
+          "intervention_en": "Enforce published shop hours with geo-tagged opening logs; reassign persistently closed shops.",
+          "intervention_hi": "प्रकाशित समय पर दुकान खोलना अनिवार्य करें, जियो-टैग उपस्थिति रखें; लगातार बंद दुकानें पुनः आवंटित करें।"
+        },
+        {
+          "code": "short_supply",
+          "label_en": "Short / under-weight distribution",
+          "label_hi": "कम या कम तौल वितरण",
+          "terms": [
+            "less ration",
+            "short",
+            "underweight",
+            "कम तौल",
+            "कम राशन",
+            "कम दिया"
+          ],
+          "intervention_en": "Surprise weighing checks with ePOS-linked scales and SMS receipts to beneficiaries.",
+          "intervention_hi": "ePOS से जुड़े तराजू से औचक जाँच और लाभार्थियों को SMS रसीद।"
+        },
+        {
+          "code": "biometric_failure",
+          "label_en": "Biometric / ePOS authentication failure",
+          "label_hi": "बायोमेट्रिक/ePOS सत्यापन विफलता",
+          "terms": [
+            "biometric",
+            "thumb",
+            "epos",
+            "fingerprint",
+            "अंगूठा",
+            "बायोमेट्रिक",
+            "मशीन"
+          ],
+          "intervention_en": "Provide iris/OTP fallback authentication and fix connectivity at affected shops.",
+          "intervention_hi": "आइरिस/OTP वैकल्पिक सत्यापन दें और प्रभावित दुकानों पर नेटवर्क सुधारें।"
+        }
+      ]
+    },
+    {
+      "code": "roads",
+      "label_en": "Roads and bridges",
+      "label_hi": "सड़क एवं पुल",
+      "department": "Public Works Department",
+      "owner_role": "Executive Engineer, PWD",
+      "sla_days": 30,
+      "terms": [
+        "road",
+        "pothole",
+        "bridge",
+        "culvert",
+        "सड़क",
+        "गड्ढे",
+        "गड्ढा",
+        "पुलिया",
+        "पुल"
+      ],
+      "root_causes": [
+        {
+          "code": "potholes",
+          "label_en": "Potholes / surface damage",
+          "label_hi": "गड्ढे/सतह क्षति",
+          "terms": [
+            "pothole",
+            "damaged road",
+            "broken road",
+            "गड्ढे",
+            "गड्ढा",
+            "टूटी सड़क"
+          ],
+          "intervention_en": "Schedule pre-monsoon patch repair on repeat-complaint segments and enforce contractor defect liability.",
+          "intervention_hi": "बार-बार शिकायत वाले सड़क खंडों की मानसून-पूर्व मरम्मत करें और ठेकेदार की दोष-दायित्व अवधि लागू करें।"
+        },
+        {
+          "code": "waterlogging",
+          "label_en": "Waterlogging from poor drainage",
+          "label_hi": "खराब जल-निकासी से जलभराव",
+          "terms": [
+            "waterlogging",
+            "water on road",
+            "जलभराव",
+            "पानी भरा"
+          ],
+          "intervention_en": "Build side drains/culverts at recurring waterlogging points.",
+          "intervention_hi": "बार-बार जलभराव वाले स्थानों पर साइड ड्रेन/पुलिया बनाएँ।"
+        },
+        {
+          "code": "incomplete_work",
+          "label_en": "Incomplete / stalled works",
+          "label_hi": "अधूरा/रुका कार्य",
+          "terms": [
+            "incomplete",
+            "stalled",
+            "construction stopped",
+            "अधूरा",
+            "निर्माण रुका"
+          ],
+          "intervention_en": "Publish work status with geo-tagged progress photos and escalate stalled contracts.",
+          "intervention_hi": "जियो-टैग फोटो सहित कार्य प्रगति सार्वजनिक करें और रुके अनुबंधों को आगे बढ़ाएँ।"
+        }
+      ]
+    },
+    {
+      "code": "sanitation",
+      "label_en": "Urban sanitation and drainage",
+      "label_hi": "शहरी स्वच्छता एवं नाली",
+      "department": "Urban Development & Housing",
+      "owner_role": "Commissioner, Urban Local Body",
+      "sla_days": 3,
+      "terms": [
+        "garbage",
+        "waste",
+        "drain",
+        "sewer",
+        "cleaning",
+        "कचरा",
+        "कूड़ा",
+        "नाली",
+        "सफाई",
+        "सीवर",
+        "गंदगी"
+      ],
+      "root_causes": [
+        {
+          "code": "garbage_collection",
+          "label_en": "Missed garbage collection",
+          "label_hi": "कचरा संग्रहण छूटना",
+          "terms": [
+            "garbage",
+            "waste",
+            "not collected",
+            "कचरा",
+            "कूड़ा",
+            "गाड़ी नहीं"
+          ],
+          "intervention_en": "Re-route door-to-door collection vehicles with GPS tracking and ward-wise attendance.",
+          "intervention_hi": "GPS ट्रैकिंग के साथ घर-घर कचरा वाहनों के रूट सुधारें और वार्ड-वार उपस्थिति देखें।"
+        },
+        {
+          "code": "drain_blockage",
+          "label_en": "Drain / sewer blockage",
+          "label_hi": "नाली/सीवर जाम",
+          "terms": [
+            "drain",
+            "blocked",
+            "overflow",
+            "sewer",
+            "नाली",
+            "चोक",
+            "सीवर",
+            "ओवरफ्लो"
+          ],
+          "intervention_en": "Adopt a pre-emptive desilting calendar for repeatedly blocked drain stretches before monsoon.",
+          "intervention_hi": "मानसून से पहले बार-बार जाम होने वाली नालियों की गाद-सफाई का कैलेंडर अपनाएँ।"
+        }
+      ]
+    },
+    {
+      "code": "land_revenue",
+      "label_en": "Land records and revenue",
+      "label_hi": "भू-अभिलेख एवं राजस्व",
+      "department": "Revenue",
+      "owner_role": "SDM / Tehsildar (Revenue)",
+      "sla_days": 30,
+      "terms": [
+        "land",
+        "mutation",
+        "demarcation",
+        "khasra",
+        "patwari",
+        "जमीन",
+        "भूमि",
+        "नामांतरण",
+        "सीमांकन",
+        "खसरा",
+        "पटवारी",
+        "बटवारा"
+      ],
+      "root_causes": [
+        {
+          "code": "mutation_delay",
+          "label_en": "Mutation / partition delay",
+          "label_hi": "नामांतरण/बटवारा में देरी",
+          "terms": [
+            "mutation",
+            "partition",
+            "नामांतरण",
+            "बटवारा",
+            "फौती"
+          ],
+          "intervention_en": "Clear pending mutations in camp mode and auto-flag cases crossing the Lok Sewa time limit.",
+          "intervention_hi": "शिविर मोड में लंबित नामांतरण निपटाएँ और लोक सेवा समय-सीमा पार मामलों को स्वतः चिन्हित करें।"
+        },
+        {
+          "code": "demarcation",
+          "label_en": "Demarcation pending",
+          "label_hi": "सीमांकन लंबित",
+          "terms": [
+            "demarcation",
+            "boundary",
+            "सीमांकन",
+            "मेड़"
+          ],
+          "intervention_en": "Schedule rover-based demarcation drives for villages with pending cases.",
+          "intervention_hi": "लंबित मामलों वाले गाँवों के लिए रोवर आधारित सीमांकन अभियान चलाएँ।"
+        },
+        {
+          "code": "record_error",
+          "label_en": "Land-record errors",
+          "label_hi": "भू-अभिलेख त्रुटि",
+          "terms": [
+            "wrong entry",
+            "record error",
+            "error in khasra",
+            "गलत",
+            "त्रुटि",
+            "गलत नाम"
+          ],
+          "intervention_en": "Run a record-correction campaign and publish corrected khasra entries.",
+          "intervention_hi": "भू-अभिलेख सुधार अभियान चलाएँ और सुधारे गए खसरे प्रकाशित करें।"
+        }
+      ]
+    },
+    {
+      "code": "health",
+      "label_en": "Public health services",
+      "label_hi": "जन स्वास्थ्य सेवाएँ",
+      "department": "Public Health & Family Welfare",
+      "owner_role": "Chief Medical & Health Officer",
+      "sla_days": 7,
+      "terms": [
+        "hospital",
+        "doctor",
+        "medicine",
+        "ambulance",
+        "health centre",
+        "phc",
+        "अस्पताल",
+        "डॉक्टर",
+        "दवा",
+        "दवाई",
+        "एम्बुलेंस",
+        "स्वास्थ्य केंद्र"
+      ],
+      "root_causes": [
+        {
+          "code": "staff_absence",
+          "label_en": "Staff absence at facility",
+          "label_hi": "स्वास्थ्य केंद्र पर स्टाफ अनुपस्थित",
+          "terms": [
+            "doctor absent",
+            "no doctor",
+            "absent",
+            "डॉक्टर नहीं",
+            "अनुपस्थित"
+          ],
+          "intervention_en": "Display duty rosters at facilities and fill vacancies through rotation/contractual staff.",
+          "intervention_hi": "केंद्रों पर ड्यूटी रोस्टर प्रदर्शित करें और रिक्त पदों को रोटेशन/संविदा से भरें।"
+        },
+        {
+          "code": "medicine_stockout",
+          "label_en": "Medicine stock-out",
+          "label_hi": "दवाओं की कमी",
+          "terms": [
+            "medicine not available",
+            "out of stock",
+            "stock",
+            "दवा नहीं",
+            "दवाई नहीं"
+          ],
+          "intervention_en": "Set re-order levels in the drug inventory system and alert before stock-out.",
+          "intervention_hi": "दवा भंडार प्रणाली में री-ऑर्डर स्तर तय करें और कमी से पहले अलर्ट दें।"
+        },
+        {
+          "code": "ambulance_delay",
+          "label_en": "Ambulance delay",
+          "label_hi": "एम्बुलेंस में देरी",
+          "terms": [
+            "ambulance",
+            "108",
+            "एम्बुलेंस"
+          ],
+          "intervention_en": "Re-position ambulances using call heat-maps and response-time data.",
+          "intervention_hi": "कॉल हीट-मैप और प्रतिक्रिया-समय डेटा के आधार पर एम्बुलेंस की तैनाती बदलें।"
+        }
+      ]
+    }
+  ],
+  "other": {
+    "code": "other",
+    "label_en": "Other / needs routing",
+    "label_hi": "अन्य / रूटिंग आवश्यक",
+    "department": "Public Service Management (routing)",
+    "owner_role": "CM Helpline routing desk",
+    "sla_days": 30,
+    "terms": [],
+    "root_causes": []
+  },
+  "unclassified": {
+    "code": "unclassified",
+    "label_en": "Unspecified cause - needs officer review",
+    "label_hi": "अस्पष्ट कारण - अधिकारी समीक्षा आवश्यक",
+    "terms": [],
+    "intervention_en": "Review sample complaints and tag the underlying cause so the model can learn it.",
+    "intervention_hi": "नमूना शिकायतें देखकर मूल कारण टैग करें ताकि मॉडल इसे सीख सके।"
+  }
+}

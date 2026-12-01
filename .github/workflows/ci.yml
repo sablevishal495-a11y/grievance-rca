@@ -23,3 +23,13 @@ jobs:
       - run: bandit -r app -q
       - run: pip-audit -r requirements.txt
       - run: pytest --cov=app --cov-fail-under=90
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: node --check static/js/*.js
+      - run: node --test "tests/js/*.test.mjs"

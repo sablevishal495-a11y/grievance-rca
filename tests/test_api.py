@@ -21,7 +21,9 @@ def test_health_and_security_headers(seeded_client):
 def test_dashboard_is_served(seeded_client):
     response = seeded_client.get("/")
     assert response.status_code == 200 and '<html lang="en">' in response.text
-    assert seeded_client.get("/static/app.js").status_code == 200
+    module = seeded_client.get("/static/js/app.js")
+    assert module.status_code == 200 and "javascript" in module.headers["content-type"]
+    assert 'type="module" src="/static/js/app.js"' in response.text
 
 
 def test_planted_root_causes_rank_at_top(seeded_client):

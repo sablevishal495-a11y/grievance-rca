@@ -203,23 +203,38 @@ def _score(cluster: Cluster, volume_reference: int) -> None:
     cluster.score = round(sum(d["contribution"] for d in drivers), 1)
 
 
-def _make_cluster(key: ClusterKey, items: list[Grievance], week_index: dict[date, int],
-                  as_of: date) -> Cluster:
-    """Aggregate one group of grievances into a cluster (signals only, no score)."""
+def _weekly_counts(items: list[Grievance], week_index: dict[date, int]) -> list[int]:
     weekly = [0] * len(week_index)
     for g in items:
         weekly[week_index[week_start(g.created_at)]] += 1
-    resolution = [d for g in items if (d := g.resolution_days) is not None]
-    rated = [g.satisfaction for g in items if g.satisfaction is not None]
+    return weekly
+
+
+class SignalCounts(TypedDict):
+    """Counts behind every resolution-quality signal of a cluster."""
+
+    count: int
+    unique_complainants: int
+    repeat_count: int
+    reopen_count: int
+    closed_count: int
+    open_count: int
+    sla_breaches: int
+    rated: int
+    low_satisfaction: int
+    repeated_after_closure: int
+
+
+def _satisfaction_counts(items: list[Grievance]) -> tuple[int, int]:
+    """(number of rated closures, number rated 1-2 out of 5)."""
+    ratings = [g.satisfaction for g in items if g.satisfaction is not None]
+    return len(ratings), sum(rating <= 2 for rating in ratings)
+
+
+def _signal_counts(items: list[Grievance], as_of: date) -> SignalCounts:
     closed = sum(g.closed_at is not None for g in items)
-    return Cluster(
-        id=cluster_id(key),
-        district=key[0],
-        block=key[1],
-        category=key[2],
-        root_cause=key[3],
-        grievance_ids=[g.id for g in sorted(items, key=lambda r: r.created_at, reverse=True)],
-        weekly=weekly,
+    rated, low = _satisfaction_counts(items)
+    return SignalCounts(
         count=len(items),
         unique_complainants=len({g.citizen_hash or g.id for g in items}),
         repeat_count=sum(g.is_repeat for g in items),
@@ -227,12 +242,33 @@ def _make_cluster(key: ClusterKey, items: list[Grievance], week_index: dict[date
         closed_count=closed,
         open_count=len(items) - closed,
         sla_breaches=sum(g.breached_sla(as_of) for g in items),
-        rated=len(rated),
-        low_satisfaction=sum(1 for s in rated if s <= 2),
+        rated=rated,
+        low_satisfaction=low,
         repeated_after_closure=sum(g.repeated_after_closure for g in items),
-        median_resolution_days=statistics.median(resolution) if resolution else None,
-        first_seen=min(g.created_at for g in items),
-        last_seen=max(g.created_at for g in items),
+    )
+
+
+def _median_resolution(items: list[Grievance]) -> float | None:
+    days = [d for g in items if (d := g.resolution_days) is not None]
+    return statistics.median(days) if days else None
+
+
+def _make_cluster(key: ClusterKey, items: list[Grievance], week_index: dict[date, int],
+                  as_of: date) -> Cluster:
+    """Aggregate one group of grievances into a cluster (signals only, no score)."""
+    newest_first = sorted(items, key=lambda r: r.created_at, reverse=True)
+    return Cluster(
+        id=cluster_id(key),
+        district=key[0],
+        block=key[1],
+        category=key[2],
+        root_cause=key[3],
+        grievance_ids=[g.id for g in newest_first],
+        weekly=_weekly_counts(items, week_index),
+        median_resolution_days=_median_resolution(items),
+        first_seen=newest_first[-1].created_at,
+        last_seen=newest_first[0].created_at,
+        **_signal_counts(items, as_of),
     )
 
 
@@ -283,63 +319,80 @@ def detect_spikes(
     return flagged
 
 
-def build_alerts(
-    records: Sequence[Grievance], weeks: list[date], as_of: date
-) -> list[dict[str, object]]:
-    """Active emerging-issue alerts (flagged in either of the last two weeks)."""
+Spike = dict[str, float]
+
+
+def _cluster_week_series(
+    records: Sequence[Grievance], weeks: list[date]
+) -> tuple[dict[ClusterKey, list[int]], dict[tuple[ClusterKey, int], date]]:
+    """Weekly counts per cluster key, plus the first complaint date in each week."""
     week_index = {w: i for i, w in enumerate(weeks)}
     series: dict[ClusterKey, list[int]] = defaultdict(lambda: [0] * len(weeks))
     first_in_week: dict[tuple[ClusterKey, int], date] = {}
     for g in records:
         key = (g.district, g.block, g.category, g.root_cause)
-        wi = week_index[week_start(g.created_at)]
-        series[key][wi] += 1
-        slot = (key, wi)
-        if slot not in first_in_week or g.created_at < first_in_week[slot]:
-            first_in_week[slot] = g.created_at
+        slot = (key, week_index[week_start(g.created_at)])
+        series[key][slot[1]] += 1
+        first_in_week[slot] = min(first_in_week.get(slot, g.created_at), g.created_at)
+    return series, first_in_week
 
-    last = len(weeks) - 1
+
+def _active_episode(flags: dict[int, Spike], last_week: int) -> tuple[int, int] | None:
+    """(first, latest) flagged week of a spike still active in the last two weeks."""
+    latest = next((w for w in (last_week, last_week - 1) if w in flags), None)
+    if latest is None:
+        return None
+    start = latest
+    while start - 1 in flags:
+        start -= 1
+    return start, latest
+
+
+def _alert(key: ClusterKey, latest: Spike, first: Spike, week: date, episode_start: date,
+           detected_on: date, first_complaint: date) -> dict[str, object]:
+    category = CATEGORY_BY_CODE[key[2]]
+    rc = root_cause(key[2], key[3])
+    count, baseline, z = latest["count"], first["baseline_mean"], latest["z_score"]
+    return {
+        "cluster_id": cluster_id(key),
+        "district": key[0],
+        "block": key[1],
+        "category": key[2],
+        "category_label_en": category.label_en,
+        "category_label_hi": category.label_hi,
+        "department": category.department,
+        "root_cause": key[3],
+        "root_cause_label_en": rc.label_en,
+        "root_cause_label_hi": rc.label_hi,
+        "week_start": week.isoformat(),
+        "count": count,
+        "baseline_mean": baseline,
+        "z_score": z,
+        "episode_start": episode_start.isoformat(),
+        "detected_on": detected_on.isoformat(),
+        "days_to_detect": (detected_on - first_complaint).days,
+        "explanation_en": f"{count} complaints in the week of {week.isoformat()} "
+                          f"vs a usual {baseline} per week (z = {z}).",
+        "explanation_hi": f"{week.isoformat()} वाले सप्ताह में {count} शिकायतें, "
+                          f"जबकि सामान्य औसत {baseline} प्रति सप्ताह है (z = {z})।",
+    }
+
+
+def build_alerts(
+    records: Sequence[Grievance], weeks: list[date], as_of: date
+) -> list[dict[str, object]]:
+    """Active emerging-issue alerts (flagged in either of the last two weeks)."""
+    series, first_in_week = _cluster_week_series(records, weeks)
     alerts: list[dict[str, object]] = []
     for key, counts in series.items():
-        flags = {f["week"]: f for f in detect_spikes(counts)}
-        latest = next((w for w in (last, last - 1) if w in flags), None)
-        if latest is None:
+        flags = {int(f["week"]): f for f in detect_spikes(counts)}
+        episode = _active_episode(flags, len(weeks) - 1)
+        if episode is None:
             continue
-        start = latest
-        while start - 1 in flags:
-            start -= 1
-        first_flag = flags[start]
+        start, latest = episode
         detected_on = min(weeks[start] + timedelta(days=6), as_of)
-        first_complaint = first_in_week[(key, start)]
-        category = CATEGORY_BY_CODE[key[2]]
-        rc = root_cause(key[2], key[3])
-        alerts.append({
-            "cluster_id": cluster_id(key),
-            "district": key[0],
-            "block": key[1],
-            "category": key[2],
-            "category_label_en": category.label_en,
-            "category_label_hi": category.label_hi,
-            "department": category.department,
-            "root_cause": key[3],
-            "root_cause_label_en": rc.label_en,
-            "root_cause_label_hi": rc.label_hi,
-            "week_start": weeks[latest].isoformat(),
-            "count": flags[latest]["count"],
-            "baseline_mean": first_flag["baseline_mean"],
-            "z_score": flags[latest]["z_score"],
-            "episode_start": weeks[start].isoformat(),
-            "detected_on": detected_on.isoformat(),
-            "days_to_detect": (detected_on - first_complaint).days,
-            "explanation_en": (
-                f"{flags[latest]['count']} complaints in the week of {weeks[latest].isoformat()} "
-                f"vs a usual {first_flag['baseline_mean']} per week (z = {flags[latest]['z_score']})."
-            ),
-            "explanation_hi": (
-                f"{weeks[latest].isoformat()} वाले सप्ताह में {flags[latest]['count']} शिकायतें, "
-                f"जबकि सामान्य औसत {first_flag['baseline_mean']} प्रति सप्ताह है (z = {flags[latest]['z_score']})।"
-            ),
-        })
+        alerts.append(_alert(key, flags[latest], flags[start], weeks[latest], weeks[start],
+                             detected_on, first_in_week[(key, start)]))
     alerts.sort(key=lambda a: -float(str(a["z_score"])))
     return alerts
 

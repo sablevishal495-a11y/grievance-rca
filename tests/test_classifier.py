@@ -64,3 +64,21 @@ def test_gate_matches_per_term_results():
         for category in CATEGORIES:
             for terms in (category.terms, *(rc.terms for rc in category.root_causes)):
                 assert matched_terms(text, terms) == [t for t in terms if term_matcher(t).search(text)]
+
+
+def test_taxonomy_file_is_validated(tmp_path):
+    import json
+
+    from app.taxonomy import DATA_FILE, load_taxonomy
+
+    data = json.loads(DATA_FILE.read_text(encoding="utf-8"))
+    categories, other, unclassified = load_taxonomy()
+    assert len(categories) == 8 and other.code == "other" and unclassified.code == "unclassified"
+
+    duplicate = {**data, "categories": [*data["categories"], data["categories"][0]]}
+    bad_sla = {**data, "categories": [{**data["categories"][0], "sla_days": 0}]}
+    for broken in (duplicate, bad_sla):
+        path = tmp_path / "taxonomy.json"
+        path.write_text(json.dumps(broken, ensure_ascii=False), encoding="utf-8")
+        with pytest.raises(ValueError):
+            load_taxonomy(path)

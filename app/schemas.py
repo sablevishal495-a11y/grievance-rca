@@ -41,15 +41,27 @@ class GrievanceIn(StrictModel):
         default=False, description="Required for speech transcripts: STT only where the caller consented")
 
     @model_validator(mode="after")
-    def _check(self) -> GrievanceIn:
+    def _speech_needs_consent(self) -> GrievanceIn:
         if self.source == "speech_transcript" and not self.speech_consent:
             raise ValueError("speech transcripts are accepted only with recorded caller consent")
+        return self
+
+    @model_validator(mode="after")
+    def _known_location(self) -> GrievanceIn:
         if not is_valid_location(self.district, self.block):
             raise ValueError("district/block is not part of the pilot geography")
+        return self
+
+    @model_validator(mode="after")
+    def _consistent_closure(self) -> GrievanceIn:
         if self.closed_at and self.closed_at < self.created_at:
             raise ValueError("closed_at cannot be before created_at")
         if self.status == "closed" and self.closed_at is None:
             raise ValueError("closed grievances need closed_at")
+        return self
+
+    @model_validator(mode="after")
+    def _known_category(self) -> GrievanceIn:
         if self.category and self.category not in CATEGORY_BY_CODE:
             raise ValueError("unknown category code")
         return self

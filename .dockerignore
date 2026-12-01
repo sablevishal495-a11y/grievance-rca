@@ -8,5 +8,6 @@ __pycache__
 .coverage
 htmlcov
 tests
+static/js/package.json
 .env
 *.md
