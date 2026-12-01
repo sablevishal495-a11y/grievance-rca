@@ -112,3 +112,28 @@ def test_cache_is_bounded():
     for key in ("a", "b", "c"):
         summarizer.summarize(CLUSTER, [], key)
     assert list(summarizer._cache) == ["b", "c"]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [errors.UnknownApiResponseError("not json"), ValueError("bad client config"),
+     RuntimeError("Could not resolve API token from the environment")],
+)
+def test_sdk_setup_and_response_errors_fall_back_instead_of_500(failure):
+    result = make(FakeModels(default=failure)).summarize(CLUSTER, [], "k9")
+    assert result["source"] == "template" and result["fallback_reason"] == type(failure).__name__
+
+
+def test_summary_endpoint_never_500s_on_sdk_errors(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    app = create_app(Settings(gemini_api_key="k", hash_salt="s"))
+    with TestClient(app) as client:
+        app.state.service.summarizer._client = SimpleNamespace(
+            models=FakeModels(default=errors.UnknownApiResponseError("html error page")))
+        cid = client.get("/api/clusters?limit=1").json()[0]["id"]
+        response = client.post(f"/api/clusters/{cid}/summary")
+        assert response.status_code == 200
+        assert response.json()["fallback_reason"] == "UnknownApiResponseError"

@@ -160,6 +160,10 @@ class Summarizer:
             except httpx.HTTPError as exc:  # timeout or network failure: try the next model
                 logger.warning("Gemini model %s unreachable (%s); trying fallback", model, type(exc).__name__)
                 last_error = exc
+            except (ValueError, RuntimeError) as exc:
+                # The SDK raises these for unreadable responses (UnknownApiResponseError is a
+                # ValueError) and for client/credential setup problems: not worth retrying.
+                raise GeminiUnavailableError(_describe_error(exc)) from exc
             else:
                 self._active_model = model
                 if not response.text:
